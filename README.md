@@ -38,6 +38,25 @@ Your WASI project should target `net11.0` with `wasi-wasm` and `Microsoft.DotNet
 
   <ItemGroup>
     <PackageReference Include="Glesity.Wasm.Sqlite" Version="0.1.0-alpha"/>
+
+    <PackageReference
+      Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK"
+      Version="0.8.0-preview00011" />
+
+    <PackageReference
+      Condition="$([MSBuild]::IsOSPlatform('Linux'))"
+      Include="runtime.linux-x64.Microsoft.DotNet.ILCompiler.LLVM"
+      Version="10.0.0-rc.1.26306.1" />
+
+    <PackageReference
+      Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+      Include="runtime.win-x64.Microsoft.DotNet.ILCompiler.LLVM"
+      Version="10.0.0-rc.1.26306.1" />
+
+    <PackageReference
+      Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+      Include="runtime.osx-x64.Microsoft.DotNet.ILCompiler.LLVM"
+      Version="10.0.0-rc.1.26306.1" />
   </ItemGroup>
 
 </Project>

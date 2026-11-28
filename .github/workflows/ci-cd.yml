@@ -33,7 +33,7 @@ jobs:
             nix-${{ runner.os }}-
 
       - name: Run Source Generator unit tests
-        run: nix develop --command dotnet test tests/Glesity.Wasm.Sqlite.Tests/Glesity.Wasm.Sqlite.Tests.csproj -c Release
+        run: nix develop --command dotnet test tests/Glesity.Wasm.Sqlite.Generator.Tests/Glesity.Wasm.Sqlite.Generator.Tests.csproj -c Release
 
       - name: Build WASI WASM and run tests in wasmtime
         run: nix develop --command just test-wasi
