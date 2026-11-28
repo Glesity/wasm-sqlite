@@ -25,12 +25,16 @@ Your WASI project should target `net11.0` with `wasi-wasm` and `Microsoft.DotNet
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
     <RuntimeIdentifier>wasi-wasm</RuntimeIdentifier>
-    <PublishAot>true</PublishAot>
+
+    <ImplicitUsings>enable</ImplicitUsings>
 
     <SelfContained>true</SelfContained>
     <UseAppHost>false</UseAppHost>
+
+    <InvariantGlobalization>true</InvariantGlobalization>
 
     <PublishTrimmed>true</PublishTrimmed>
     <TrimMode>full</TrimMode>
