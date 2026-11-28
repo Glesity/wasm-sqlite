@@ -1,0 +1,6 @@
+<Project>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'wasi-wasm' and Exists('$(MSBuildThisFileDirectory)..\runtimes\wasi-wasm\native\libsqlite3.a')">
+    <DirectPInvoke Include="sqlite3" />
+    <NativeLibrary Include="$(MSBuildThisFileDirectory)..\runtimes\wasi-wasm\native\libsqlite3.a" />
+  </ItemGroup>
+</Project>

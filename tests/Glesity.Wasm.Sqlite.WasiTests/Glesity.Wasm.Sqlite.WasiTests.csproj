@@ -1,0 +1,68 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0</TargetFramework>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">wasi-wasm</RuntimeIdentifier>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <TrimMode>full</TrimMode>
+    <DebugSymbols>false</DebugSymbols>
+    <DebugType>none</DebugType>
+    <NativeDebugSymbols>false</NativeDebugSymbols>
+    <StripSymbols>true</StripSymbols>
+
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+    
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <MetricsSupport>false</MetricsSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>true</PublishTrimmed>
+    <UseAppHost>false</UseAppHost>
+
+    <StackTraceSupport>false</StackTraceSupport>
+    <IlcDisableReflection>true</IlcDisableReflection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Glesity.Wasm.Sqlite\Glesity.Wasm.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Glesity.Wasm.Sqlite.Generator\Glesity.Wasm.Sqlite.Generator.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference
+      Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK"
+      Version="0.8.0-preview00011" />
+
+    <PackageReference
+      Condition="$([MSBuild]::IsOSPlatform('Linux'))"
+      Include="runtime.linux-x64.Microsoft.DotNet.ILCompiler.LLVM"
+      Version="10.0.0-rc.1.26306.1" />
+
+    <PackageReference
+      Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+      Include="runtime.win-x64.Microsoft.DotNet.ILCompiler.LLVM"
+      Version="10.0.0-rc.1.26306.1" />
+
+    <PackageReference
+      Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+      Include="runtime.osx-x64.Microsoft.DotNet.ILCompiler.LLVM"
+      Version="10.0.0-rc.1.26306.1" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/index.json</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
+  <Import Project="..\..\src\Glesity.Wasm.Sqlite\buildTransitive\Glesity.Wasm.Sqlite.targets" />
+
+</Project>

@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Glesity.Wasm.Sqlite.Generator/Glesity.Wasm.Sqlite.Generator.csproj" />
+    <Project Path="src/Glesity.Wasm.Sqlite/Glesity.Wasm.Sqlite.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Glesity.Wasm.Sqlite.Generator.Tests/Glesity.Wasm.Sqlite.Generator.Tests.csproj" />
+    <Project Path="tests/Glesity.Wasm.Sqlite.WasiTests/Glesity.Wasm.Sqlite.WasiTests.csproj" />
+  </Folder>
+</Solution>

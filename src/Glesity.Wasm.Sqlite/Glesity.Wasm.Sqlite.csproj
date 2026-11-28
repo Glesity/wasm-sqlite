@@ -1,0 +1,54 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <TrimMode>full</TrimMode>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <Version>0.1.0-alpha</Version>
+    <PackageId>Glesity.Wasm.Sqlite</PackageId>
+    <Authors>Glesity</Authors>
+    <Company>Glesity</Company>
+    <Description>Zero-reflection, NativeAOT-LLVM static SQLite engine for .NET WASI / WebAssembly.</Description>
+    <PackageTags>wasm;wasi;sqlite;nativeaot;dotnet;sql</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/Glesity/wasm-sqlite</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Glesity.Wasm.Sqlite.Generator\Glesity.Wasm.Sqlite.Generator.csproj"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md"
+          Pack="true"
+          PackagePath="\"
+          Condition="Exists('..\..\README.md')" />
+
+    <None Include="runtimes\wasi-wasm\native\libsqlite3.a"
+          Pack="true"
+          PackagePath="runtimes\wasi-wasm\native\" />
+
+    <None Include="buildTransitive/Glesity.Wasm.Sqlite.targets"
+          Pack="true"
+          PackagePath="buildTransitive/Glesity.Wasm.Sqlite.targets" />
+    <None Include="buildTransitive/Glesity.Wasm.Sqlite.targets"
+          Pack="true"
+          PackagePath="build/Glesity.Wasm.Sqlite.targets" />
+
+    <None Include="..\Glesity.Wasm.Sqlite.Generator\bin\$(Configuration)\netstandard2.0\Glesity.Wasm.Sqlite.Generator.dll"
+          Pack="true"
+          PackagePath="analyzers\dotnet\cs"
+          Visible="false" />
+  </ItemGroup>
+
+</Project>
