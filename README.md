@@ -19,7 +19,7 @@ Add the NuGet package to your `wasi-wasm` project:
 dotnet add package Glesity.Wasm.Sqlite --prerelease
 ```
 
-Your WASI project should target `net11.0` with `wasi-wasm` and `Microsoft.DotNet.ILCompiler.LLVM`:
+Your WASI project should target `net11.0` with `wasi-wasm` and `BytecodeAlliance.Componentize.DotNet.Wasm.SDK`:
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
