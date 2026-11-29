@@ -48,7 +48,7 @@ Your WASI project should target `net11.0` with `wasi-wasm` and `BytecodeAlliance
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Glesity.Wasm.Sqlite" Version="0.2.0-alpha" />
+    <PackageReference Include="Glesity.Wasm.Sqlite" Version="0.3.0-alpha" />
 
     <PackageReference
       Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK"
