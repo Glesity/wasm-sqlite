@@ -1,3 +1,4 @@
+using Glesity.Wasm.Data.Abstractions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
@@ -11,16 +12,17 @@ public sealed class SqliteGeneratorTests
     {
         const string source = """
             using System;
-            using Glesity.Wasm.Sqlite;
+            using Glesity.Wasm.Data.Abstractions;
 
             namespace Demo;
 
-            [SqlTable("ban_records")]
+            [DataEntity("ban_records")]
             public record BanRecord(
-                [property: SqlPrimaryKey(AutoIncrement = true)] long Id,
-                Guid PlayerId,
+                [property: PrimaryKey(AutoIncrement = true)] long Id,
+                [property: Index] Guid PlayerId,
                 string Reason,
-                DateTimeOffset? ExpiresAt
+                DateTimeOffset? ExpiresAt,
+                [property: Ignore] string? CachedNote = null
             );
             """;
 
@@ -31,7 +33,8 @@ public sealed class SqliteGeneratorTests
             .Cast<MetadataReference>()
             .ToList();
 
-        references.Add(MetadataReference.CreateFromFile(typeof(SqlTableAttribute).Assembly.Location));
+        references.Add(MetadataReference.CreateFromFile(typeof(SqliteDatabase).Assembly.Location));
+        references.Add(MetadataReference.CreateFromFile(typeof(DataEntityAttribute).Assembly.Location));
 
         var compilation = CSharpCompilation.Create(
             "GeneratorTestAssembly",
@@ -50,7 +53,9 @@ public sealed class SqliteGeneratorTests
             .Single(t => t.FilePath.EndsWith("BanRecordTable.g.cs"))
             .ToString();
 
+        Assert.Contains("ISqlRepository<global::Demo.BanRecord, long>", generatedCode);
         Assert.Contains("CREATE TABLE IF NOT EXISTS ban_records (id INTEGER PRIMARY KEY AUTOINCREMENT, player_id TEXT NOT NULL, reason TEXT NOT NULL, expires_at INTEGER);", generatedCode);
+        Assert.Contains("CREATE INDEX IF NOT EXISTS idx_ban_records_player_id ON ban_records (player_id);", generatedCode);
         Assert.Contains("INSERT INTO ban_records (player_id, reason, expires_at) VALUES (?1, ?2, ?3);", generatedCode);
         Assert.Contains("FindById(long key)", generatedCode);
     }
