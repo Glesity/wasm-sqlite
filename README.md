@@ -11,7 +11,8 @@ Bundles a statically compiled SQLite (`libsqlite3.a` v3.54.1), MSBuild targets f
 
 - **Zero Reflection & Full Trimming Safe:** Built with `[LibraryImport]` and `IIncrementalGenerator`, compatible with `<PublishTrimmed>true</PublishTrimmed>` and `<TrimMode>full</TrimMode>`.
 - **Self-Contained WASI Native Library:** Ships `runtimes/wasi-wasm/native/libsqlite3.a` and MSBuild `buildTransitive` targets that automatically wire `DirectPInvoke` and `NativeLibrary` into `ilc` and `wasm-ld`.
-- **Unified Data Abstractions:** Uses `[DataEntity]`, `[PrimaryKey]`, `[Column]`, `[Index]`, and `[Ignore]` from `Glesity.Wasm.Data.Abstractions` to generate strongly typed table wrappers implementing `ISqlRepository<TEntity, TKey>`, plus `Insert`, `InsertRange`, `FindBy<Pk>`, and `DeleteBy<Pk>`.
+- **Rich Source-Generated Repositories:** Supports `[DataEntity]`, `[PrimaryKey]`, `[Column]`, `[Index]`, `[OrderBy]`, `[ValueConverter]`, `[Flatten]`, `[JsonColumn]`, and `[Ignore]` to generate `FindBy<Prop>`, `ListBy<Prop>`, `DeleteBy<Prop>`, `TopBy<Prop>(limit)`, and `Migrate(...)`.
+- **Idempotent Schema Migrations:** Tracks per-table versions in `_glesity_schema_migrations` and safely adds missing columns and indexes via `SqliteMigrationStep`.
 - **Unified Exception Hierarchy:** Maps SQLite result codes to `WasmDataConstraintException`, `WasmDataConnectionException`, and `SqliteException : WasmDataException`.
 - **WASI VFS & In-Memory Support:** Works with both `:memory:` databases and persistent files inside WASI preopened directories (e.g., `/data/app.db`).
 
@@ -74,22 +75,39 @@ Your WASI project should target `net11.0` with `wasi-wasm` and `BytecodeAlliance
 
 ## Quick Start
 
-### 1. Define a Model
+### 1. Define Models, Value Converters & Flattened Structs
 
 Annotate your `record` or `class` with attributes from `Glesity.Wasm.Data.Abstractions` (no `partial` modifier required):
 
 ~~~csharp
+using System.Text.Json.Serialization;
 using Glesity.Wasm.Data.Abstractions;
+
+[assembly: ValueConverter(typeof(MyWasiApp.PlayerIdConverter))]
 
 namespace MyWasiApp;
 
-[DataEntity("player_profiles")]
-public record PlayerProfile(
-    [PrimaryKey] Guid Uuid,
-    [Column("player_name"), Index(IsUnique = true)] string Nickname,
-    int Level,
-    string? Role,
-    DateTimeOffset LastSeen,
+public sealed record Player(Guid Uuid, string Name);
+public readonly record struct BlockPos(int X, int Y, int Z);
+
+public readonly struct PlayerIdConverter : IValueConverter<Player, Guid>
+{
+    public Guid ToProvider(Player value) => value.Uuid;
+    public Player FromProvider(Guid value) => new(value, "Unknown");
+}
+
+[JsonSerializable(typeof(List<string>))]
+public partial class AppJsonContext : JsonSerializerContext;
+
+[DataEntity("player_homes")]
+public record PlayerHome(
+    [PrimaryKey(AutoIncrement = true)] long Id,
+    [Index] Player Owner,
+    [Column("home_name"), Index(IsUnique = true)] string Name,
+    [Flatten] BlockPos Pos,
+    [Flatten(Prefix = "bed")] BlockPos? BedPos,
+    [JsonColumn(typeof(AppJsonContext))] List<string> Tags,
+    [OrderBy(Descending = true)] long Rating,
     [Ignore] string? SessionToken = null
 );
 ~~~
@@ -98,10 +116,14 @@ Supported attributes (from `Glesity.Wasm.Data.Abstractions`):
 - `[DataEntity("table_name")]` - marks a type for table & `ISqlRepository<TEntity, TKey>` code generation.
 - `[PrimaryKey(AutoIncrement = false)]` - marks the primary key column and generates `Find`, `Exists`, `Delete`, `FindBy<Property>`, and `DeleteBy<Property>`.
 - `[Column("custom_name", IsUnique = false)]` - overrides the default `snake_case` column name and adds a `UNIQUE` constraint if requested.
-- `[Index("idx_name", IsUnique = false)]` - generates a `CREATE [UNIQUE] INDEX IF NOT EXISTS` statement executed during `EnsureCreated()`.
+- `[Index("idx_name", IsUnique = false)]` - creates a SQL index and generates `ListBy<Property>`, `DeleteBy<Property>`, and `FindBy<Property>` (when `IsUnique = true`).
+- `[OrderBy(Descending = true)]` - generates a `TopBy<Property>(int limit)` leaderboard query method.
+- `[ValueConverter(typeof(TConverter))]` - converts custom domain types (applied at assembly, class, or property scope) using zero-allocation `IValueConverter<TModel, TProvider>` structs.
+- `[Flatten(Prefix = "prefix")]` - expands `struct` or `struct?` fields/properties into individual columns (`pos_x`, `pos_y`, `pos_z`).
+- `[JsonColumn(typeof(TJsonSerializerContext))]` - serializes complex objects/collections to `BLOB` using an AOT `JsonSerializerContext`.
 - `[Ignore]` - excludes a property from database mapping.
 
-### 2. Query and Persist Data
+### 2. Migrate, Query & Persist Data
 
 ~~~csharp
 using Glesity.Wasm.Data.Abstractions;
@@ -111,22 +133,28 @@ using MyWasiApp;
 // Open a persistent database inside a WASI preopened directory (or ":memory:")
 using var db = SqliteDatabase.Open("/data/game.db");
 
-var profiles = db.PlayerProfiles();
-profiles.EnsureCreated();
+var homes = db.PlayerHomes();
 
-var id = Guid.NewGuid();
-profiles.Insert(new PlayerProfile(id, "Steve", 10, null, DateTimeOffset.UtcNow));
-profiles.Upsert(new PlayerProfile(id, "Steve", 42, "Builder", DateTimeOffset.UtcNow));
-
-// Use driver-agnostic ISqlRepository<PlayerProfile, Guid> or typed helpers
-ISqlRepository<PlayerProfile, Guid> repo = profiles;
-PlayerProfile? found = repo.Find(id);
-long total = repo.Count();
-
-foreach (var profile in repo.All())
+// Creates table/indexes if missing and safely migrates existing schemas to targetVersion
+homes.Migrate(targetVersion: 2, step =>
 {
-    Console.WriteLine($"{profile.Nickname}: lvl {profile.Level}");
-}
+    if (step.FromVersion < 2)
+    {
+        step.ExecuteSql("UPDATE player_homes SET rating = 100 WHERE rating = 0;");
+    }
+});
+
+var steve = new Player(Guid.NewGuid(), "Steve");
+homes.Insert(new PlayerHome(0, steve, "main", new BlockPos(10, 64, -20), null, ["base"], 500));
+
+// Typed index and leaderboard queries
+PlayerHome? mainHome = homes.FindByName("main");
+List<PlayerHome> steveHomes = homes.ListByOwner(steve);
+List<PlayerHome> topHomes = homes.TopByRating(10);
+
+// Driver-agnostic repository access
+ISqlRepository<PlayerHome, long> repo = homes;
+long total = repo.Count();
 ~~~
 
 ### 3. Raw SQL, Transactions & Error Handling
@@ -169,6 +197,9 @@ catch (SqliteException ex)
 | `Guid` | `TEXT` | Formatted as `"D"` (`xxxxxxxx-xxxx-...`) |
 | `DateTimeOffset` | `INTEGER` | Stored as Unix time milliseconds |
 | `byte[]` | `BLOB` | |
+| `[ValueConverter]` types | Provider type | Mapped via `IValueConverter<TModel, TProvider>` |
+| `[Flatten]` structs | Expanded columns | Each struct field/property becomes `<prefix>_<member>` |
+| `[JsonColumn]` types | `BLOB` | UTF-8 JSON via AOT `JsonSerializerContext` |
 | `Nullable<T>` / `T?` | Nullable column | Mapped to SQL `NULL` |
 
 ## Running with Wasmtime

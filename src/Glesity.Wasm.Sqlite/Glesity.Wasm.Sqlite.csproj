@@ -10,7 +10,7 @@
     <TrimMode>full</TrimMode>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
-    <Version>0.2.0-alpha</Version>
+    <Version>0.3.0-alpha</Version>
     <PackageId>Glesity.Wasm.Sqlite</PackageId>
     <Authors>Glesity</Authors>
     <Company>Glesity</Company>
@@ -24,7 +24,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Glesity.Wasm.Data.Abstractions" Version="0.1.0-alpha" />
+    <PackageReference Include="Glesity.Wasm.Data.Abstractions" Version="0.2.0-alpha" />
   </ItemGroup>
 
   <ItemGroup>

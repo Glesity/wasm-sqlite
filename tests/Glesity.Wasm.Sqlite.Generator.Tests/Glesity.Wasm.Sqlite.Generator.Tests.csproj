@@ -17,6 +17,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Glesity.Wasm.Sqlite\Glesity.Wasm.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Glesity.Wasm.Sqlite.Generator\Glesity.Wasm.Sqlite.Generator.csproj" />
+
+    <PackageReference Include="Glesity.Wasm.Data.Abstractions" Version="0.2.0-alpha" />
   </ItemGroup>
 
 </Project>
