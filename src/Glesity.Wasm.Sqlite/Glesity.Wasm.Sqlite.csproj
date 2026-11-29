@@ -10,7 +10,7 @@
     <TrimMode>full</TrimMode>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
-    <Version>0.1.0-alpha</Version>
+    <Version>0.2.0-alpha</Version>
     <PackageId>Glesity.Wasm.Sqlite</PackageId>
     <Authors>Glesity</Authors>
     <Company>Glesity</Company>
@@ -24,31 +24,22 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Glesity.Wasm.Sqlite.Generator\Glesity.Wasm.Sqlite.Generator.csproj"
-                      ReferenceOutputAssembly="false" />
+    <PackageReference Include="Glesity.Wasm.Data.Abstractions" Version="0.1.0-alpha" />
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="..\..\README.md"
-          Pack="true"
-          PackagePath="\"
-          Condition="Exists('..\..\README.md')" />
+    <ProjectReference Include="..\Glesity.Wasm.Sqlite.Generator\Glesity.Wasm.Sqlite.Generator.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
 
-    <None Include="runtimes\wasi-wasm\native\libsqlite3.a"
-          Pack="true"
-          PackagePath="runtimes\wasi-wasm\native\" />
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" Condition="Exists('..\..\README.md')" />
 
-    <None Include="buildTransitive/Glesity.Wasm.Sqlite.targets"
-          Pack="true"
-          PackagePath="buildTransitive/Glesity.Wasm.Sqlite.targets" />
-    <None Include="buildTransitive/Glesity.Wasm.Sqlite.targets"
-          Pack="true"
-          PackagePath="build/Glesity.Wasm.Sqlite.targets" />
+    <None Include="runtimes\wasi-wasm\native\libsqlite3.a" Pack="true" PackagePath="runtimes\wasi-wasm\native\" />
 
-    <None Include="..\Glesity.Wasm.Sqlite.Generator\bin\$(Configuration)\netstandard2.0\Glesity.Wasm.Sqlite.Generator.dll"
-          Pack="true"
-          PackagePath="analyzers\dotnet\cs"
-          Visible="false" />
+    <None Include="buildTransitive/Glesity.Wasm.Sqlite.targets" Pack="true" PackagePath="buildTransitive/Glesity.Wasm.Sqlite.targets" />
+    <None Include="buildTransitive/Glesity.Wasm.Sqlite.targets" Pack="true" PackagePath="build/Glesity.Wasm.Sqlite.targets" />
+
+    <None Include="..\Glesity.Wasm.Sqlite.Generator\bin\$(Configuration)\netstandard2.0\Glesity.Wasm.Sqlite.Generator.dll" Pack="true" PackagePath="analyzers\dotnet\cs" Visible="false" />
   </ItemGroup>
 
 </Project>

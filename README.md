@@ -1,27 +1,33 @@
 # Glesity.Wasm.Sqlite
 
-Zero-reflection, NativeAOT-LLVM SQLite engine for .NET WebAssembly (`wasi-wasm`).
+[![NuGet](https://img.shields.io/nuget/vpre/Glesity.Wasm.Sqlite.svg)](https://www.nuget.org/packages/Glesity.Wasm.Sqlite)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Bundles a statically compiled SQLite (`libsqlite3.a` v3.54.1), MSBuild targets for automatic `DirectPInvoke` linking, and a Roslyn Source Generator that emits AOT-safe CRUD tables without runtime reflection.
+Zero-reflection, NativeAOT-LLVM SQLite engine for .NET WebAssembly (`wasi-wasm`), built on top of [`Glesity.Wasm.Data.Abstractions`](https://github.com/Glesity/wasm-data-abstractions).
+
+Bundles a statically compiled SQLite (`libsqlite3.a` v3.54.1), MSBuild targets for automatic `DirectPInvoke` linking, and a Roslyn Source Generator that emits AOT-safe `ISqlRepository<TEntity, TKey>` implementations without runtime reflection.
 
 ## Features
 
 - **Zero Reflection & Full Trimming Safe:** Built with `[LibraryImport]` and `IIncrementalGenerator`, compatible with `<PublishTrimmed>true</PublishTrimmed>` and `<TrimMode>full</TrimMode>`.
 - **Self-Contained WASI Native Library:** Ships `runtimes/wasi-wasm/native/libsqlite3.a` and MSBuild `buildTransitive` targets that automatically wire `DirectPInvoke` and `NativeLibrary` into `ilc` and `wasm-ld`.
-- **Compile-Time Table Mapping:** Annotate C# `record` or `class` types with `[SqlTable]` to generate strongly typed table wrappers (`EnsureCreated`, `Insert`, `InsertIgnore`, `Upsert`, `InsertRange`, `FindBy<Pk>`, `DeleteBy<Pk>`, `All`, `Count`).
+- **Unified Data Abstractions:** Uses `[DataEntity]`, `[PrimaryKey]`, `[Column]`, `[Index]`, and `[Ignore]` from `Glesity.Wasm.Data.Abstractions` to generate strongly typed table wrappers implementing `ISqlRepository<TEntity, TKey>`, plus `Insert`, `InsertRange`, `FindBy<Pk>`, and `DeleteBy<Pk>`.
+- **Unified Exception Hierarchy:** Maps SQLite result codes to `WasmDataConstraintException`, `WasmDataConnectionException`, and `SqliteException : WasmDataException`.
 - **WASI VFS & In-Memory Support:** Works with both `:memory:` databases and persistent files inside WASI preopened directories (e.g., `/data/app.db`).
 
 ## Installation
 
 Add the NuGet package to your `wasi-wasm` project:
 
-```bash
+~~~bash
 dotnet add package Glesity.Wasm.Sqlite --prerelease
-```
+~~~
+
+> **Note:** Prebuilt `libsqlite3.a` for `wasi-wasm` is bundled inside the package - consumers do **not** need to install Bytecode Alliance `wasi-sdk` manually. Your target project only needs .NET NativeAOT-LLVM (`wasi-wasm`) configured.
 
 Your WASI project should target `net11.0` with `wasi-wasm` and `BytecodeAlliance.Componentize.DotNet.Wasm.SDK`:
 
-```xml
+~~~xml
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
@@ -41,7 +47,7 @@ Your WASI project should target `net11.0` with `wasi-wasm` and `BytecodeAlliance
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Glesity.Wasm.Sqlite" Version="0.1.0-alpha"/>
+    <PackageReference Include="Glesity.Wasm.Sqlite" Version="0.2.0-alpha" />
 
     <PackageReference
       Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK"
@@ -64,38 +70,41 @@ Your WASI project should target `net11.0` with `wasi-wasm` and `BytecodeAlliance
   </ItemGroup>
 
 </Project>
-```
+~~~
 
 ## Quick Start
 
 ### 1. Define a Model
 
-No `partial` modifier is required on your model type:
+Annotate your `record` or `class` with attributes from `Glesity.Wasm.Data.Abstractions` (no `partial` modifier required):
 
-```csharp
-using Glesity.Wasm.Sqlite;
+~~~csharp
+using Glesity.Wasm.Data.Abstractions;
 
 namespace MyWasiApp;
 
-[SqlTable("player_profiles")]
+[DataEntity("player_profiles")]
 public record PlayerProfile(
-    [property: SqlPrimaryKey] Guid Uuid,
-    string Nickname,
+    [PrimaryKey] Guid Uuid,
+    [Column("player_name"), Index(IsUnique = true)] string Nickname,
     int Level,
     string? Role,
-    DateTimeOffset LastSeen
+    DateTimeOffset LastSeen,
+    [Ignore] string? SessionToken = null
 );
-```
+~~~
 
-Supported attributes:
-- `[SqlTable("table_name")]` — marks a type for table code generation.
-- `[SqlPrimaryKey(AutoIncrement = false)]` — marks the primary key column and generates `FindBy<Property>` and `DeleteBy<Property>`.
-- `[SqlColumn("custom_name")]` — overrides the default `snake_case` column name.
-- `[SqlIgnore]` — excludes a property from database mapping.
+Supported attributes (from `Glesity.Wasm.Data.Abstractions`):
+- `[DataEntity("table_name")]` - marks a type for table & `ISqlRepository<TEntity, TKey>` code generation.
+- `[PrimaryKey(AutoIncrement = false)]` - marks the primary key column and generates `Find`, `Exists`, `Delete`, `FindBy<Property>`, and `DeleteBy<Property>`.
+- `[Column("custom_name", IsUnique = false)]` - overrides the default `snake_case` column name and adds a `UNIQUE` constraint if requested.
+- `[Index("idx_name", IsUnique = false)]` - generates a `CREATE [UNIQUE] INDEX IF NOT EXISTS` statement executed during `EnsureCreated()`.
+- `[Ignore]` - excludes a property from database mapping.
 
 ### 2. Query and Persist Data
 
-```csharp
+~~~csharp
+using Glesity.Wasm.Data.Abstractions;
 using Glesity.Wasm.Sqlite;
 using MyWasiApp;
 
@@ -109,30 +118,46 @@ var id = Guid.NewGuid();
 profiles.Insert(new PlayerProfile(id, "Steve", 10, null, DateTimeOffset.UtcNow));
 profiles.Upsert(new PlayerProfile(id, "Steve", 42, "Builder", DateTimeOffset.UtcNow));
 
-PlayerProfile? found = profiles.FindByUuid(id);
-long total = profiles.Count();
+// Use driver-agnostic ISqlRepository<PlayerProfile, Guid> or typed helpers
+ISqlRepository<PlayerProfile, Guid> repo = profiles;
+PlayerProfile? found = repo.Find(id);
+long total = repo.Count();
 
-foreach (var profile in profiles.All())
+foreach (var profile in repo.All())
 {
     Console.WriteLine($"{profile.Nickname}: lvl {profile.Level}");
 }
-```
+~~~
 
-### 3. Raw SQL & Transactions
+### 3. Raw SQL, Transactions & Error Handling
 
 For custom queries or multi-statement scripts, use `SqliteDatabase` and `SqliteStatement` directly:
 
-```csharp
+~~~csharp
+using Glesity.Wasm.Data.Abstractions;
+using Glesity.Wasm.Sqlite;
+
 using var db = SqliteDatabase.Open(":memory:");
 
-db.InTransaction(() =>
+try
 {
-    db.Execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER);");
+    db.InTransaction(() =>
+    {
+        db.Execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER);");
 
-    using var stmt = db.Prepare("INSERT INTO kv (k, v) VALUES (?1, ?2);");
-    stmt.Bind(1, "apples").Bind(2, 64).ExecuteNonQuery();
-});
-```
+        using var stmt = db.Prepare("INSERT INTO kv (k, v) VALUES (?1, ?2);");
+        stmt.Bind(1, "apples").Bind(2, 64).ExecuteNonQuery();
+    });
+}
+catch (WasmDataConstraintException ex)
+{
+    Console.WriteLine($"Constraint violation ({ex.ErrorCode}): {ex.Message}");
+}
+catch (SqliteException ex)
+{
+    Console.WriteLine($"SQLite error {ex.ResultCode}: {ex.Message}");
+}
+~~~
 
 ## Supported Types
 
@@ -150,28 +175,21 @@ db.InTransaction(() =>
 
 When using file-backed databases, grant directory access to your WASI runtime:
 
-```bash
+~~~bash
 wasmtime run --dir ./data::/data MyWasiApp.wasm
-```
-
-## Installation
-
-```bash
-dotnet add package Glesity.Wasm.Sqlite --prerelease
-```
-
-> **Note:** Prebuilt `libsqlite3.a` for `wasi-wasm` is bundled inside the package — consumers do **not** need to install Bytecode Alliance `wasi-sdk` manually. Your target project only needs .NET NativeAOT-LLVM (`wasi-wasm`) configured.
+~~~
 
 ## Building from Source
 
 Native SQLite (`libsqlite3.a`) is compiled targeting WASI using the [Bytecode Alliance WASI SDK](https://github.com/WebAssembly/wasi-sdk) (managed automatically via Nix in this repository):
 
-```bash
+~~~bash
 nix develop
 just test        # Run Source Generator unit tests
 just test-wasi   # Compile to WASI WASM and run integration tests in wasmtime
 just pack        # Build the self-contained .nupkg package
-```
+~~~
+
 ## License
 
 MIT

@@ -1,4 +1,6 @@
-﻿namespace Glesity.Wasm.Sqlite.WasiTests;
+﻿using Glesity.Wasm.Data.Abstractions;
+
+namespace Glesity.Wasm.Sqlite.WasiTests;
 
 public static class Program
 {
@@ -107,7 +109,7 @@ public static class Program
             db.Execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL);");
             db.Execute("INSERT INTO users VALUES (1, 'a@example.com');");
 
-            Assert.Throws<SqliteException>(() =>
+            Assert.Throws<WasmDataConstraintException>(() =>
                 db.Execute("INSERT INTO users VALUES (2, 'a@example.com');"));
 
             Assert.Throws<SqliteException>(() =>
@@ -176,10 +178,10 @@ public static class Program
     }
 }
 
-[SqlTable("hero_profiles")]
+[DataEntity("hero_profiles")]
 public record HeroProfile(
-    [property: SqlPrimaryKey] Guid HeroUuid,
-    [property: SqlColumn("hero_name")] string Nickname,
+    [property: PrimaryKey] Guid HeroUuid,
+    [property: Column("hero_name")] string Nickname,
     int Level,
     bool IsOnline,
     double Rating,
@@ -188,13 +190,13 @@ public record HeroProfile(
     string? Bio
 )
 {
-    [SqlIgnore]
+    [Ignore]
     public string CachedTitle { get; init; } = string.Empty;
 }
 
-[SqlTable("audit_logs")]
+[DataEntity("audit_logs")]
 public record AuditLog(
-    [property: SqlPrimaryKey(AutoIncrement = true)] long Id,
+    [property: PrimaryKey(AutoIncrement = true)] long Id,
     string Action,
     DateTimeOffset CreatedAt
 );

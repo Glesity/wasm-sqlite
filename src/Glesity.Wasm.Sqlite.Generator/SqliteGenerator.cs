@@ -8,11 +8,17 @@ namespace Glesity.Wasm.Sqlite.Generator;
 [Generator(LanguageNames.CSharp)]
 public sealed class SqliteGenerator : IIncrementalGenerator
 {
+    private const string DataEntityAttributeName = "Glesity.Wasm.Data.Abstractions.DataEntityAttribute";
+    private const string PrimaryKeyAttributeName = "Glesity.Wasm.Data.Abstractions.PrimaryKeyAttribute";
+    private const string ColumnAttributeName = "Glesity.Wasm.Data.Abstractions.ColumnAttribute";
+    private const string IndexAttributeName = "Glesity.Wasm.Data.Abstractions.IndexAttribute";
+    private const string IgnoreAttributeName = "Glesity.Wasm.Data.Abstractions.IgnoreAttribute";
+
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         var tableDeclarations = context.SyntaxProvider
             .ForAttributeWithMetadataName(
-                "Glesity.Wasm.Sqlite.SqlTableAttribute",
+                DataEntityAttributeName,
                 predicate: static (node, _) => node is TypeDeclarationSyntax,
                 transform: static (ctx, _) => ExtractTableModel(ctx))
             .Where(static m => m is not null);
@@ -29,12 +35,27 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         if (ctx.TargetSymbol is not INamedTypeSymbol typeSymbol)
             return null;
 
-        var tableAttr = ctx.Attributes.FirstOrDefault();
-        var tableName = tableAttr?.ConstructorArguments.FirstOrDefault().Value as string;
+        var entityAttr = ctx.Attributes.FirstOrDefault();
+        var tableName = entityAttr?.ConstructorArguments.FirstOrDefault().Value as string;
         if (string.IsNullOrWhiteSpace(tableName))
             return null;
 
+        var ctorParamsByName = new Dictionary<string, IParameterSymbol>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ctor in typeSymbol.InstanceConstructors)
+        {
+            if (ctor.IsImplicitlyDeclared || ctor.Parameters.Length == 0)
+                continue;
+
+            foreach (var param in ctor.Parameters)
+            {
+                ctorParamsByName.Add(param.Name, param);
+            }
+            break;
+        }
+
         var columns = new List<ColumnModel>();
+        var indices = new List<IndexModel>();
+
         foreach (var member in typeSymbol.GetMembers().OfType<IPropertySymbol>())
         {
             if (member.IsStatic || member.IsImplicitlyDeclared || member.GetMethod is null)
@@ -43,20 +64,29 @@ public sealed class SqliteGenerator : IIncrementalGenerator
             if (member.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
                 continue;
 
+            var allAttributes = new List<AttributeData>(member.GetAttributes());
+            if (ctorParamsByName.TryGetValue(member.Name, out var matchingParam))
+            {
+                allAttributes.AddRange(matchingParam.GetAttributes());
+            }
+
             var isIgnored = false;
             var isPk = false;
             var autoInc = false;
+            var isUnique = false;
             string? colName = null;
+            var propIndices = new List<(string? Name, bool IsUnique)>();
 
-            foreach (var attr in member.GetAttributes())
+            foreach (var attr in allAttributes)
             {
                 var attrName = attr.AttributeClass?.ToDisplayString();
-                if (attrName == "Glesity.Wasm.Sqlite.SqlIgnoreAttribute")
+                if (attrName == IgnoreAttributeName)
                 {
                     isIgnored = true;
                     break;
                 }
-                if (attrName == "Glesity.Wasm.Sqlite.SqlPrimaryKeyAttribute")
+
+                if (attrName == PrimaryKeyAttributeName)
                 {
                     isPk = true;
                     foreach (var named in attr.NamedArguments)
@@ -65,9 +95,27 @@ public sealed class SqliteGenerator : IIncrementalGenerator
                             autoInc = b;
                     }
                 }
-                else if (attrName == "Glesity.Wasm.Sqlite.SqlColumnAttribute")
+                else if (attrName == ColumnAttributeName)
                 {
                     colName = attr.ConstructorArguments.FirstOrDefault().Value as string;
+                    foreach (var named in attr.NamedArguments)
+                    {
+                        if (named.Key == "IsUnique" && named.Value.Value is bool u)
+                            isUnique = u;
+                    }
+                }
+                else if (attrName == IndexAttributeName)
+                {
+                    var idxName = attr.ConstructorArguments.Length > 0
+                        ? attr.ConstructorArguments[0].Value as string
+                        : null;
+                    var idxUnique = false;
+                    foreach (var named in attr.NamedArguments)
+                    {
+                        if (named.Key == "IsUnique" && named.Value.Value is bool u)
+                            idxUnique = u;
+                    }
+                    propIndices.Add((idxName, idxUnique));
                 }
             }
 
@@ -75,6 +123,15 @@ public sealed class SqliteGenerator : IIncrementalGenerator
                 continue;
 
             colName ??= ToSnakeCase(member.Name);
+
+            foreach (var (idxName, idxUnique) in propIndices)
+            {
+                var resolvedIdxName = !string.IsNullOrWhiteSpace(idxName)
+                    ? idxName!
+                    : $"idx_{tableName}_{colName}";
+                indices.Add(new IndexModel(resolvedIdxName, colName, idxUnique));
+            }
+
             var baseTypeSymbol = member.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
             var isNullable = member.NullableAnnotation == NullableAnnotation.Annotated ||
                              member.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
@@ -85,11 +142,12 @@ public sealed class SqliteGenerator : IIncrementalGenerator
             columns.Add(new ColumnModel(
                 propertyName: member.Name,
                 columnName: colName,
-                csharpType: member.Type.ToDisplayString(),
+                csharpType: member.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 baseType: baseTypeSymbol.ToDisplayString(),
                 isNullable: isNullable,
                 isPrimaryKey: isPk,
-                autoIncrement: autoInc));
+                autoIncrement: autoInc,
+                isUnique: isUnique));
         }
 
         if (columns.Count == 0)
@@ -100,9 +158,10 @@ public sealed class SqliteGenerator : IIncrementalGenerator
                 ? null
                 : typeSymbol.ContainingNamespace.ToDisplayString(),
             typeName: typeSymbol.Name,
-            fullTypeName: typeSymbol.ToDisplayString(),
+            fullTypeName: typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             tableName: tableName!,
-            columns: columns.ToImmutableArray());
+            columns: columns.ToImmutableArray(),
+            indices: indices.ToImmutableArray());
     }
 
     private static string GenerateTableCode(TableModel model)
@@ -110,9 +169,6 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("#nullable enable");
-        sb.AppendLine("using System;");
-        sb.AppendLine("using System.Collections.Generic;");
-        sb.AppendLine("using Glesity.Wasm.Sqlite;");
         sb.AppendLine();
 
         if (model.Namespace is not null)
@@ -130,18 +186,33 @@ public sealed class SqliteGenerator : IIncrementalGenerator
             var sqlType = MapSqlType(c.BaseType);
             var pkClause = c.IsPrimaryKey ? (c.AutoIncrement ? " PRIMARY KEY AUTOINCREMENT" : " PRIMARY KEY") : "";
             var nullClause = !c.IsPrimaryKey && !c.IsNullable ? " NOT NULL" : "";
-            return $"{c.ColumnName} {sqlType}{pkClause}{nullClause}";
+            var uniqueClause = !c.IsPrimaryKey && c.IsUnique ? " UNIQUE" : "";
+            return $"{c.ColumnName} {sqlType}{pkClause}{nullClause}{uniqueClause}";
         }));
 
         var allColNames = string.Join(", ", model.Columns.Select(c => c.ColumnName));
         var insertColNames = string.Join(", ", insertCols.Select(c => c.ColumnName));
         var insertParams = string.Join(", ", insertCols.Select((_, i) => $"?{i + 1}"));
 
-        sb.AppendLine($"public readonly struct {tableClassName}(SqliteDatabase db)");
+        var interfaceClause = pk is not null
+            ? $" : global::Glesity.Wasm.Data.Abstractions.ISqlRepository<{model.FullTypeName}, {pk.CSharpType}>"
+            : string.Empty;
+
+        sb.AppendLine($"public readonly struct {tableClassName}(global::Glesity.Wasm.Sqlite.SqliteDatabase db){interfaceClause}");
         sb.AppendLine("{");
-        sb.AppendLine("    private readonly SqliteDatabase _db = db;");
+        sb.AppendLine("    private readonly global::Glesity.Wasm.Sqlite.SqliteDatabase _db = db;");
         sb.AppendLine();
-        sb.AppendLine($"    public void EnsureCreated() => _db.Execute(\"CREATE TABLE IF NOT EXISTS {model.TableName} ({ddlCols});\");");
+
+        // EnsureCreated
+        sb.AppendLine("    public void EnsureCreated()");
+        sb.AppendLine("    {");
+        sb.AppendLine($"        _db.Execute(\"CREATE TABLE IF NOT EXISTS {model.TableName} ({ddlCols});\");");
+        foreach (var idx in model.Indices)
+        {
+            var uniqueSql = idx.IsUnique ? "UNIQUE " : string.Empty;
+            sb.AppendLine($"        _db.Execute(\"CREATE {uniqueSql}INDEX IF NOT EXISTS {idx.IndexName} ON {model.TableName} ({idx.ColumnName});\");");
+        }
+        sb.AppendLine("    }");
         sb.AppendLine();
 
         // Insert
@@ -162,11 +233,10 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         sb.AppendLine("    }");
         sb.AppendLine();
 
-        // Upsert
-        if (pk is not null && !pk.AutoIncrement)
+        if (pk is not null)
         {
             var nonPkCols = model.Columns.Where(c => !c.IsPrimaryKey).ToList();
-            if (nonPkCols.Count > 0)
+            if (!pk.AutoIncrement && nonPkCols.Count > 0)
             {
                 var updateSet = string.Join(", ", nonPkCols.Select(c => $"{c.ColumnName} = excluded.{c.ColumnName}"));
                 sb.AppendLine($"    public void Upsert({model.FullTypeName} entity)");
@@ -177,9 +247,19 @@ public sealed class SqliteGenerator : IIncrementalGenerator
                 sb.AppendLine("    }");
                 sb.AppendLine();
             }
+            else
+            {
+                sb.AppendLine($"    public void Upsert({model.FullTypeName} entity)");
+                sb.AppendLine("    {");
+                sb.AppendLine($"        using var stmt = _db.Prepare(\"INSERT OR REPLACE INTO {model.TableName} ({insertColNames}) VALUES ({insertParams});\");");
+                AppendBindCalls(sb, insertCols, "entity", "        ");
+                sb.AppendLine("        stmt.ExecuteNonQuery();");
+                sb.AppendLine("    }");
+                sb.AppendLine();
+            }
         }
 
-        sb.AppendLine($"    public void InsertRange(IEnumerable<{model.FullTypeName}> entities)");
+        sb.AppendLine($"    public void InsertRange(global::System.Collections.Generic.IEnumerable<{model.FullTypeName}> entities)");
         sb.AppendLine("    {");
         sb.AppendLine("        var database = _db;");
         sb.AppendLine("        database.InTransaction(() =>");
@@ -195,10 +275,10 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         sb.AppendLine("    }");
         sb.AppendLine();
 
-        // FindBy / DeleteBy
+        // ISqlRepository<TEntity, TKey> + FindBy / DeleteBy
         if (pk is not null)
         {
-            sb.AppendLine($"    public {model.FullTypeName}? FindBy{pk.PropertyName}({pk.CSharpType} key)");
+            sb.AppendLine($"    public {model.FullTypeName}? Find({pk.CSharpType} key)");
             sb.AppendLine("    {");
             sb.AppendLine($"        using var stmt = _db.Prepare(\"SELECT {allColNames} FROM {model.TableName} WHERE {pk.ColumnName} = ?1 LIMIT 1;\");");
             sb.AppendLine("        stmt.Bind(1, key);");
@@ -206,21 +286,37 @@ public sealed class SqliteGenerator : IIncrementalGenerator
             sb.AppendLine("    }");
             sb.AppendLine();
 
-            sb.AppendLine($"    public bool DeleteBy{pk.PropertyName}({pk.CSharpType} key)");
+            sb.AppendLine($"    public bool Exists({pk.CSharpType} key)");
+            sb.AppendLine("    {");
+            sb.AppendLine($"        using var stmt = _db.Prepare(\"SELECT 1 FROM {model.TableName} WHERE {pk.ColumnName} = ?1 LIMIT 1;\");");
+            sb.AppendLine("        stmt.Bind(1, key);");
+            sb.AppendLine("        return stmt.Step();");
+            sb.AppendLine("    }");
+            sb.AppendLine();
+
+            sb.AppendLine($"    public bool Delete({pk.CSharpType} key)");
             sb.AppendLine("    {");
             sb.AppendLine($"        using var stmt = _db.Prepare(\"DELETE FROM {model.TableName} WHERE {pk.ColumnName} = ?1;\");");
             sb.AppendLine("        stmt.Bind(1, key).ExecuteNonQuery();");
             sb.AppendLine("        return _db.Changes() > 0;");
             sb.AppendLine("    }");
             sb.AppendLine();
+
+            sb.AppendLine($"    public {model.FullTypeName}? FindBy{pk.PropertyName}({pk.CSharpType} key) => Find(key);");
+            sb.AppendLine();
+
+            sb.AppendLine($"    public bool DeleteBy{pk.PropertyName}({pk.CSharpType} key) => Delete(key);");
+            sb.AppendLine();
         }
 
-        // All()
-        sb.AppendLine($"    public IEnumerable<{model.FullTypeName}> All()");
+        // All() — List<T>
+        sb.AppendLine($"    public global::System.Collections.Generic.List<{model.FullTypeName}> All()");
         sb.AppendLine("    {");
+        sb.AppendLine($"        var list = new global::System.Collections.Generic.List<{model.FullTypeName}>();");
         sb.AppendLine($"        using var stmt = _db.Prepare(\"SELECT {allColNames} FROM {model.TableName};\");");
         sb.AppendLine("        while (stmt.Step())");
-        sb.AppendLine("            yield return ReadRow(stmt);");
+        sb.AppendLine("            list.Add(ReadRow(stmt));");
+        sb.AppendLine("        return list;");
         sb.AppendLine("    }");
         sb.AppendLine();
 
@@ -233,7 +329,7 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         sb.AppendLine();
 
         // ReadRow
-        sb.AppendLine($"    private static {model.FullTypeName} ReadRow(SqliteStatement stmt)");
+        sb.AppendLine($"    private static {model.FullTypeName} ReadRow(global::Glesity.Wasm.Sqlite.SqliteStatement stmt)");
         sb.AppendLine("    {");
         var ctorArgs = string.Join(",\n            ", model.Columns.Select((c, i) => GenerateColumnRead(c, i)));
         sb.AppendLine($"        return new {model.FullTypeName}(\n            {ctorArgs});");
@@ -243,7 +339,7 @@ public sealed class SqliteGenerator : IIncrementalGenerator
 
         sb.AppendLine($"public static class {model.TypeName}DatabaseExtensions");
         sb.AppendLine("{");
-        sb.AppendLine($"    public static {tableClassName} {model.TypeName}s(this SqliteDatabase db) => new(db);");
+        sb.AppendLine($"    public static {tableClassName} {model.TypeName}s(this global::Glesity.Wasm.Sqlite.SqliteDatabase db) => new(db);");
         sb.AppendLine("}");
 
         return sb.ToString();
@@ -312,13 +408,15 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         string typeName,
         string fullTypeName,
         string tableName,
-        ImmutableArray<ColumnModel> columns)
+        ImmutableArray<ColumnModel> columns,
+        ImmutableArray<IndexModel> indices)
     {
         public string? Namespace = @namespace;
         public string TypeName = typeName;
         public string FullTypeName = fullTypeName;
         public string TableName = tableName;
         public ImmutableArray<ColumnModel> Columns = columns;
+        public ImmutableArray<IndexModel> Indices = indices;
     }
 
     private sealed class ColumnModel(
@@ -328,7 +426,8 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         string baseType,
         bool isNullable,
         bool isPrimaryKey,
-        bool autoIncrement)
+        bool autoIncrement,
+        bool isUnique)
     {
         public string PropertyName = propertyName;
         public string ColumnName = columnName;
@@ -337,5 +436,13 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         public bool IsNullable = isNullable;
         public bool IsPrimaryKey = isPrimaryKey;
         public bool AutoIncrement = autoIncrement;
+        public bool IsUnique = isUnique;
+    }
+
+    private sealed class IndexModel(string indexName, string columnName, bool isUnique)
+    {
+        public string IndexName = indexName;
+        public string ColumnName = columnName;
+        public bool IsUnique = isUnique;
     }
 }
