@@ -10,8 +10,8 @@ public sealed class SqliteException : WasmDataException
     public SqliteException(int resultCode, string message)
         : base(
             message,
-            errorCode: $"SQLITE_{resultCode}",
-            isTransient: resultCode is 5 or 6) // SQLITE_BUSY (5), SQLITE_LOCKED (6)
+            errorCode: resultCode
+        )
     {
         ResultCode = resultCode;
     }
@@ -52,8 +52,8 @@ public sealed class SqliteException : WasmDataException
         var baseCode = resultCode & 0xFF;
         return baseCode switch
         {
-            14 => new WasmDataConnectionException(message, errorCode: $"SQLITE_{resultCode}"), // SQLITE_CANTOPEN
-            19 => new WasmDataConstraintException(message, errorCode: $"SQLITE_{resultCode}"), // SQLITE_CONSTRAINT
+            14 => new WasmDataConnectionException(message, errorCode: resultCode), // SQLITE_CANTOPEN
+            19 => new WasmDataConstraintException(message, errorCode: resultCode), // SQLITE_CONSTRAINT
             _ => new SqliteException(resultCode, message)
         };
     }

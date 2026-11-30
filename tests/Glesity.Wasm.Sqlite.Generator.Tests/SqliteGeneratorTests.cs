@@ -28,32 +28,10 @@ public sealed class SqliteGeneratorTests
             );
             """;
 
-        var syntaxTree = CSharpSyntaxTree.ParseText(source);
-        var references = AppDomain.CurrentDomain.GetAssemblies()
-            .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
-            .Select(a => MetadataReference.CreateFromFile(a.Location))
-            .Cast<MetadataReference>()
-            .ToList();
-
-        references.Add(MetadataReference.CreateFromFile(typeof(SqliteDatabase).Assembly.Location));
-        references.Add(MetadataReference.CreateFromFile(typeof(DataEntityAttribute).Assembly.Location));
-
-        var compilation = CSharpCompilation.Create(
-            "GeneratorTestAssembly",
-            [syntaxTree],
-            references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        var generator = new SqliteGenerator();
-        CSharpGeneratorDriver.Create(generator)
-            .RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var diagnostics);
+        var (diagnostics, generatedTrees) = RunGenerator(source);
 
         Assert.Empty(diagnostics);
-        Assert.Empty(outputCompilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
-
-        var generatedCode = outputCompilation.SyntaxTrees
-            .Single(t => t.FilePath.EndsWith("BanRecordTable.g.cs"))
-            .ToString();
+        var generatedCode = Assert.Single(generatedTrees);
 
         Assert.Contains("ISqlRepository<global::Demo.BanRecord, long>", generatedCode);
         Assert.Contains("CREATE TABLE IF NOT EXISTS ban_records (id INTEGER PRIMARY KEY AUTOINCREMENT, player_id TEXT NOT NULL, reason TEXT NOT NULL, expires_at INTEGER);", generatedCode);
@@ -117,7 +95,7 @@ public sealed class SqliteGeneratorTests
 
         var (diagnostics, generatedTrees) = RunGenerator(source);
 
-        Assert.Empty(diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Empty(diagnostics);
         var generatedCode = Assert.Single(generatedTrees);
 
         Assert.Contains("pos_x INTEGER NOT NULL, pos_y INTEGER NOT NULL, pos_z INTEGER NOT NULL", generatedCode);
@@ -168,7 +146,7 @@ public sealed class SqliteGeneratorTests
 
         var (diagnostics, generatedTrees) = RunGenerator(source);
 
-        Assert.Empty(diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Empty(diagnostics);
         var generatedCode = Assert.Single(generatedTrees);
 
         Assert.Contains("id INTEGER PRIMARY KEY", generatedCode);
@@ -178,10 +156,153 @@ public sealed class SqliteGeneratorTests
         Assert.Contains("(stmt.IsNull(1) ? default(global::OverrideTest.Offset?) : new global::OverrideTest.Offset(", generatedCode);
     }
 
-    private static (ImmutableArray<Diagnostic> Diagnostics, ImmutableArray<string> GeneratedSources) RunGenerator(string source)
+    [Fact]
+    public void Generator_Supports_DefaultValueConverter_For_Class_And_Struct_And_Precedence()
     {
-        var syntaxTree = CSharpSyntaxTree.ParseText(source);
+        const string source = """
+            using System;
+            using Glesity.Wasm.Data.Abstractions;
 
+            namespace DefaultConverterTest;
+
+            public readonly record struct WorldKey(string Name);
+            public readonly record struct StructToken(long Raw);
+
+            [DefaultValueConverter]
+            public sealed class ClassWorldKeyConverter : IValueConverter<WorldKey, string>
+            {
+                public string ToProvider(WorldKey model) => model.Name;
+                public WorldKey FromProvider(string provider) => new(provider);
+            }
+
+            [DefaultValueConverter]
+            public readonly struct StructTokenConverter : IValueConverter<StructToken, long>
+            {
+                public long ToProvider(StructToken model) => model.Raw;
+                public StructToken FromProvider(long provider) => new(provider);
+            }
+
+            public sealed class EntityOverrideWorldKeyConverter : IValueConverter<WorldKey, string>
+            {
+                public string ToProvider(WorldKey model) => "ent:" + model.Name;
+                public WorldKey FromProvider(string provider) => new(provider);
+            }
+
+            public sealed class PropOverrideWorldKeyConverter : IValueConverter<WorldKey, string>
+            {
+                public string ToProvider(WorldKey model) => "prop:" + model.Name;
+                public WorldKey FromProvider(string provider) => new(provider);
+            }
+
+            [DataEntity("default_conv_items")]
+            public record DefaultConvItem(
+                [property: PrimaryKey] StructToken Id,
+                WorldKey DefaultWorld,
+                [property: ValueConverter(typeof(PropOverrideWorldKeyConverter))] WorldKey OverriddenWorld
+            );
+
+            [DataEntity("entity_conv_items")]
+            [ValueConverter(typeof(EntityOverrideWorldKeyConverter))]
+            public record EntityConvItem(
+                [property: PrimaryKey] long Id,
+                WorldKey World
+            );
+            """;
+
+        var (diagnostics, generatedTrees) = RunGenerator(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(2, generatedTrees.Length);
+
+        var defaultItemCode = generatedTrees.Single(t => t.Contains("DefaultConvItemTable"));
+        // Struct converter uses default(...)
+        Assert.Contains("default(global::DefaultConverterTest.StructTokenConverter).ToProvider(", defaultItemCode);
+        // Class converter uses new ...() without CS8602 warning
+        Assert.Contains("new global::DefaultConverterTest.ClassWorldKeyConverter().ToProvider(entity.DefaultWorld)", defaultItemCode);
+        Assert.Contains("new global::DefaultConverterTest.ClassWorldKeyConverter().FromProvider(", defaultItemCode);
+        // Property-level converter overrides [DefaultValueConverter]
+        Assert.Contains("new global::DefaultConverterTest.PropOverrideWorldKeyConverter().ToProvider(entity.OverriddenWorld)", defaultItemCode);
+
+        var entityItemCode = generatedTrees.Single(t => t.Contains("EntityConvItemTable"));
+        // Class-level converter overrides [DefaultValueConverter]
+        Assert.Contains("new global::DefaultConverterTest.EntityOverrideWorldKeyConverter().ToProvider(entity.World)", entityItemCode);
+    }
+
+    [Fact]
+    public void Generator_Emits_Upsert_OnConflict_Unique_Columns_And_Ascending_OrderBy()
+    {
+        const string source = """
+            using System;
+            using Glesity.Wasm.Data.Abstractions;
+
+            namespace SqlFeaturesTest;
+
+            [DataEntity("leaderboard_entries")]
+            public record LeaderboardEntry(
+                [property: PrimaryKey] string PlayerSlug,
+                [property: Column("invite_token", IsUnique = true)] string Token,
+                [property: OrderBy(Descending = false)] int Rank,
+                double? OptionalScore
+            );
+            """;
+
+        var (diagnostics, generatedTrees) = RunGenerator(source);
+
+        Assert.Empty(diagnostics);
+        var generatedCode = Assert.Single(generatedTrees);
+
+        // Unique column constraint in DDL
+        Assert.Contains("CREATE TABLE IF NOT EXISTS leaderboard_entries (player_slug TEXT PRIMARY KEY, invite_token TEXT NOT NULL UNIQUE, rank INTEGER NOT NULL, optional_score REAL);", generatedCode);
+
+        // Non-autoincrement PK generates ON CONFLICT(...) DO UPDATE SET ...
+        Assert.Contains("ON CONFLICT(player_slug) DO UPDATE SET invite_token = excluded.invite_token, rank = excluded.rank, optional_score = excluded.optional_score;", generatedCode);
+
+        // Ascending OrderBy
+        Assert.Contains("public global::System.Collections.Generic.List<global::SqlFeaturesTest.LeaderboardEntry> TopByRank(int limit)", generatedCode);
+        Assert.Contains("ORDER BY rank ASC LIMIT ?1;", generatedCode);
+    }
+
+    [Fact]
+    public void Generator_Caches_Unchanged_Entity_Across_Incremental_Runs()
+    {
+        const string source = """
+            using Glesity.Wasm.Data.Abstractions;
+
+            namespace CachingTest;
+
+            [DataEntity("items")]
+            public record Item([property: PrimaryKey] int Id, string Title);
+            """;
+
+        var syntaxTree = CSharpSyntaxTree.ParseText(source);
+        var compilation = CreateCompilation([syntaxTree]);
+
+        var generator = new SqliteGenerator();
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [generator.AsSourceGenerator()],
+            driverOptions: new GeneratorDriverOptions(
+                disabledOutputs: IncrementalGeneratorOutputKind.None,
+                trackIncrementalGeneratorSteps: true));
+
+        // First run
+        driver = driver.RunGenerators(compilation);
+
+        // Second run with unrelated syntax tree added
+        var unrelatedTree = CSharpSyntaxTree.ParseText("namespace Other { public class Helper { } }");
+        var updatedCompilation = compilation.AddSyntaxTrees(unrelatedTree);
+        driver = driver.RunGenerators(updatedCompilation);
+
+        var runResult = driver.GetRunResult().Results.Single();
+        var outputSteps = runResult.TrackedOutputSteps.SelectMany(kvp => kvp.Value).ToList();
+
+        Assert.NotEmpty(outputSteps);
+        Assert.All(outputSteps, step =>
+            Assert.All(step.Outputs, output =>
+                Assert.True(output.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged)));
+    }
+
+    private static CSharpCompilation CreateCompilation(IEnumerable<SyntaxTree> syntaxTrees)
+    {
         var references = AppDomain.CurrentDomain.GetAssemblies()
             .Where(a => !a.IsDynamic && !string.IsNullOrWhiteSpace(a.Location))
             .Select(a => MetadataReference.CreateFromFile(a.Location))
@@ -192,11 +313,19 @@ public sealed class SqliteGeneratorTests
         EnsureReference(references, typeof(SqliteDatabase).Assembly);
         EnsureReference(references, typeof(JsonSerializerContext).Assembly);
 
-        var compilation = CSharpCompilation.Create(
+        return CSharpCompilation.Create(
             assemblyName: "GeneratorTestAssembly",
-            syntaxTrees: [syntaxTree],
+            syntaxTrees: syntaxTrees,
             references: references,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            options: new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                nullableContextOptions: NullableContextOptions.Enable));
+    }
+
+    private static (ImmutableArray<Diagnostic> Diagnostics, ImmutableArray<string> GeneratedSources) RunGenerator(string source)
+    {
+        var syntaxTree = CSharpSyntaxTree.ParseText(source);
+        var compilation = CreateCompilation([syntaxTree]);
 
         var generator = new SqliteGenerator();
         GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
@@ -205,7 +334,7 @@ public sealed class SqliteGeneratorTests
 
         var allDiagnostics = genDiagnostics
             .AddRange(outputCompilation.GetDiagnostics())
-            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .Where(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
             .ToImmutableArray();
 
         var generatedSources = driver.GetRunResult()

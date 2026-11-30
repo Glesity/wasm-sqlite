@@ -14,22 +14,18 @@ public sealed class SqliteGenerator : IIncrementalGenerator
     private const string IndexAttributeName = "Glesity.Wasm.Data.Abstractions.IndexAttribute";
     private const string IgnoreAttributeName = "Glesity.Wasm.Data.Abstractions.IgnoreAttribute";
     private const string ValueConverterAttributeName = "Glesity.Wasm.Data.Abstractions.ValueConverterAttribute";
+    private const string DefaultValueConverterAttributeName = "Glesity.Wasm.Data.Abstractions.DefaultValueConverterAttribute";
     private const string FlattenAttributeName = "Glesity.Wasm.Data.Abstractions.FlattenAttribute";
     private const string JsonColumnAttributeName = "Glesity.Wasm.Data.Abstractions.JsonColumnAttribute";
     private const string OrderByAttributeName = "Glesity.Wasm.Data.Abstractions.OrderByAttribute";
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var assemblyConverters = context.CompilationProvider
-            .Select(static (comp, _) => ExtractConverters(comp.Assembly.GetAttributes()));
-
         var tableDeclarations = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 DataEntityAttributeName,
                 predicate: static (node, _) => node is TypeDeclarationSyntax,
-                transform: static (ctx, _) => ctx)
-            .Combine(assemblyConverters)
-            .Select(static (pair, _) => ExtractTableModel(pair.Left, pair.Right))
+                transform: static (ctx, _) => ExtractTableModel(ctx))
             .Where(static m => m is not null);
 
         context.RegisterSourceOutput(tableDeclarations, static (spc, model) =>
@@ -37,6 +33,56 @@ public sealed class SqliteGenerator : IIncrementalGenerator
             if (model is null) return;
             spc.AddSource($"{model.TypeName}Table.g.cs", GenerateTableCode(model));
         });
+    }
+
+    private static ImmutableDictionary<string, ConverterSpec> CollectDefaultConverters(Compilation compilation)
+    {
+        var builder = ImmutableDictionary.CreateBuilder<string, ConverterSpec>();
+
+        void ScanNamespace(INamespaceSymbol ns)
+        {
+            foreach (var type in ns.GetTypeMembers())
+                ScanType(type);
+
+            foreach (var childNs in ns.GetNamespaceMembers())
+                ScanNamespace(childNs);
+        }
+
+        void ScanType(INamedTypeSymbol type)
+        {
+            foreach (var nested in type.GetTypeMembers())
+                ScanType(nested);
+
+            var hasDefaultAttr = type.GetAttributes().Any(a =>
+                a.AttributeClass?.ToDisplayString() == DefaultValueConverterAttributeName);
+
+            if (!hasDefaultAttr)
+                return;
+
+            var iface = type.AllInterfaces.FirstOrDefault(i =>
+                i.IsGenericType &&
+                i.Name == "IValueConverter" &&
+                i.ContainingNamespace?.ToDisplayString() == "Glesity.Wasm.Data.Abstractions");
+
+            if (iface is null || iface.TypeArguments.Length != 2)
+                return;
+
+            var modelType = iface.TypeArguments[0];
+            var providerType = iface.TypeArguments[1];
+            var modelKey = modelType.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+                .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+            builder[modelKey] = new ConverterSpec(
+                type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                modelKey,
+                providerType.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(),
+                providerType.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+                    .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                type.IsValueType);
+        }
+
+        ScanNamespace(compilation.GlobalNamespace);
+        return builder.ToImmutable();
     }
 
     private static ImmutableDictionary<string, ConverterSpec> ExtractConverters(ImmutableArray<AttributeData> attributes)
@@ -69,14 +115,13 @@ public sealed class SqliteGenerator : IIncrementalGenerator
                 modelKey,
                 providerType.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(),
                 providerType.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
-                    .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                converterSymbol.IsValueType);
         }
         return builder.ToImmutable();
     }
 
-    private static TableModel? ExtractTableModel(
-        GeneratorAttributeSyntaxContext ctx,
-        ImmutableDictionary<string, ConverterSpec> assemblyConverters)
+    private static TableModel? ExtractTableModel(GeneratorAttributeSyntaxContext ctx)
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol typeSymbol)
             return null;
@@ -86,10 +131,11 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         if (string.IsNullOrWhiteSpace(tableName))
             return null;
 
-        var directAssemblyConverters = ExtractConverters(ctx.SemanticModel.Compilation.Assembly.GetAttributes());
+        var defaultConverters = CollectDefaultConverters(ctx.SemanticModel.Compilation);
+        var assemblyConverters = ExtractConverters(ctx.SemanticModel.Compilation.Assembly.GetAttributes());
         var classConverters = ExtractConverters(typeSymbol.GetAttributes());
-        var effectiveConverters = assemblyConverters
-            .SetItems(directAssemblyConverters)
+        var effectiveConverters = defaultConverters
+            .SetItems(assemblyConverters)
             .SetItems(classConverters);
 
         var ctorParamsByName = new Dictionary<string, IParameterSymbol>(StringComparer.OrdinalIgnoreCase);
@@ -243,9 +289,9 @@ public sealed class SqliteGenerator : IIncrementalGenerator
                     isPrimaryKey: false,
                     autoIncrement: false,
                     isFlatten: true,
-                    flattenedMembers: subColumns.ToImmutableArray(),
+                    flattenedMembers: new EquatableArray<FlattenedMemberModel>(subColumns.ToImmutableArray()),
                     singleColumn: null,
-                    indices: ImmutableArray<IndexModel>.Empty,
+                    indices: EquatableArray<IndexModel>.Empty,
                     isOrderBy: false,
                     orderByDescending: true));
                 continue;
@@ -296,9 +342,9 @@ public sealed class SqliteGenerator : IIncrementalGenerator
                 isPrimaryKey: isPk,
                 autoIncrement: autoInc,
                 isFlatten: false,
-                flattenedMembers: ImmutableArray<FlattenedMemberModel>.Empty,
+                flattenedMembers: EquatableArray<FlattenedMemberModel>.Empty,
                 singleColumn: singleCol,
-                indices: propIndexModels.ToImmutableArray(),
+                indices: new EquatableArray<IndexModel>(propIndexModels.ToImmutableArray()),
                 isOrderBy: isOrderBy,
                 orderByDescending: orderByDesc));
         }
@@ -313,9 +359,9 @@ public sealed class SqliteGenerator : IIncrementalGenerator
             typeName: typeSymbol.Name,
             fullTypeName: typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             tableName: tableName!,
-            properties: properties.ToImmutableArray(),
-            columns: columns.ToImmutableArray(),
-            indices: indices.ToImmutableArray());
+            properties: new EquatableArray<PropertyModel>(properties.ToImmutableArray()),
+            columns: new EquatableArray<ColumnModel>(columns.ToImmutableArray()),
+            indices: new EquatableArray<IndexModel>(indices.ToImmutableArray()));
     }
 
     private static (ITypeSymbol Unwrapped, bool IsNullable) UnwrapNullable(ITypeSymbol type)
@@ -368,12 +414,13 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         }
 
         var tableClassName = $"{model.TypeName}Table";
-        var pkProp = model.Properties.FirstOrDefault(p => p.IsPrimaryKey);
+        var pkProp = model.Properties.AsImmutableArray().FirstOrDefault(p => p.IsPrimaryKey);
         var pkCol = pkProp?.SingleColumn;
-        var insertCols = model.Columns.Where(c => !(c.IsPrimaryKey && c.AutoIncrement)).ToList();
+        var allCols = model.Columns.AsImmutableArray();
+        var insertCols = allCols.Where(c => !(c.IsPrimaryKey && c.AutoIncrement)).ToList();
 
-        var ddlCols = string.Join(", ", model.Columns.Select(c => BuildColumnDdl(c)));
-        var allColNames = string.Join(", ", model.Columns.Select(c => c.ColumnName));
+        var ddlCols = string.Join(", ", allCols.Select(BuildColumnDdl));
+        var allColNames = string.Join(", ", allCols.Select(c => c.ColumnName));
         var insertColNames = string.Join(", ", insertCols.Select(c => c.ColumnName));
         var insertParams = string.Join(", ", insertCols.Select((_, i) => $"?{i + 1}"));
 
@@ -390,7 +437,7 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         sb.AppendLine("    public void EnsureCreated()");
         sb.AppendLine("    {");
         sb.AppendLine($"        _db.Execute(\"CREATE TABLE IF NOT EXISTS {model.TableName} ({ddlCols});\");");
-        foreach (var idx in model.Indices)
+        foreach (var idx in model.Indices.AsImmutableArray())
         {
             var uniqueSql = idx.IsUnique ? "UNIQUE " : string.Empty;
             sb.AppendLine($"        _db.Execute(\"CREATE {uniqueSql}INDEX IF NOT EXISTS {idx.IndexName} ON {model.TableName} ({idx.ColumnName});\");");
@@ -408,13 +455,13 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         sb.AppendLine("        database.InTransaction(() =>");
         sb.AppendLine("        {");
         sb.AppendLine($"            var step = new global::Glesity.Wasm.Sqlite.Migrations.SqliteMigrationStep(database, \"{model.TableName}\", currentVersion, targetVersion);");
-        foreach (var col in model.Columns)
+        foreach (var col in allCols)
         {
             if (col.IsPrimaryKey) continue;
             var colDef = BuildAlterColumnDef(col);
             sb.AppendLine($"            step.AddColumnIfMissing(\"{col.ColumnName}\", \"{colDef}\");");
         }
-        foreach (var idx in model.Indices)
+        foreach (var idx in model.Indices.AsImmutableArray())
         {
             var isUniqueStr = idx.IsUnique ? "true" : "false";
             sb.AppendLine($"            step.CreateIndexIfMissing(\"{idx.IndexName}\", \"{idx.ColumnName}\", {isUniqueStr});");
@@ -446,7 +493,7 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         // Upsert
         if (pkCol is not null)
         {
-            var nonPkCols = model.Columns.Where(c => !c.IsPrimaryKey).ToList();
+            var nonPkCols = allCols.Where(c => !c.IsPrimaryKey).ToList();
             if (!pkCol.AutoIncrement && nonPkCols.Count > 0)
             {
                 var updateSet = string.Join(", ", nonPkCols.Select(c => $"{c.ColumnName} = excluded.{c.ColumnName}"));
@@ -524,15 +571,16 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         }
 
         // Index queries: FindBy<Prop> / ListBy<Prop> / DeleteBy<Prop>
-        foreach (var prop in model.Properties)
+        foreach (var prop in model.Properties.AsImmutableArray())
         {
-            if (prop.IsPrimaryKey || prop.SingleColumn is null || prop.Indices.Length == 0)
+            var propIndices = prop.Indices.AsImmutableArray();
+            if (prop.IsPrimaryKey || prop.SingleColumn is null || propIndices.Length == 0)
                 continue;
 
             var col = prop.SingleColumn;
             var paramType = prop.UnwrappedCSharpType;
             var bindExpr = GetConvertedExpr(col, "value");
-            var hasUniqueIndex = prop.Indices.Any(i => i.IsUnique);
+            var hasUniqueIndex = propIndices.Any(i => i.IsUnique);
 
             if (hasUniqueIndex)
             {
@@ -566,7 +614,7 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         }
 
         // OrderBy queries: TopBy<Prop>(int limit)
-        foreach (var prop in model.Properties)
+        foreach (var prop in model.Properties.AsImmutableArray())
         {
             if (!prop.IsOrderBy || prop.SingleColumn is null)
                 continue;
@@ -607,10 +655,10 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         sb.AppendLine($"    private static {model.FullTypeName} ReadRow(global::Glesity.Wasm.Sqlite.SqliteStatement stmt)");
         sb.AppendLine("    {");
         var colIndexMap = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (int i = 0; i < model.Columns.Length; i++)
-            colIndexMap[model.Columns[i].ColumnName] = i;
+        for (int i = 0; i < allCols.Length; i++)
+            colIndexMap[allCols[i].ColumnName] = i;
 
-        var ctorArgs = string.Join(",\n            ", model.Properties.Select(p => GeneratePropertyRead(p, colIndexMap)));
+        var ctorArgs = string.Join(",\n            ", model.Properties.AsImmutableArray().Select(p => GeneratePropertyRead(p, colIndexMap)));
         sb.AppendLine($"        return new {model.FullTypeName}(\n            {ctorArgs});");
         sb.AppendLine("    }");
         sb.AppendLine("}");
@@ -678,7 +726,12 @@ public sealed class SqliteGenerator : IIncrementalGenerator
     private static string GetConvertedExpr(ColumnModel col, string valueExpr)
     {
         if (col.Converter is not null)
-            return $"default({col.Converter.ConverterFqn}).ToProvider({valueExpr})";
+        {
+            var instanceExpr = col.Converter.IsValueType
+                ? $"default({col.Converter.ConverterFqn})"
+                : $"new {col.Converter.ConverterFqn}()";
+            return $"{instanceExpr}.ToProvider({valueExpr})";
+        }
 
         if (col.JsonContextFqn is not null)
             return $"global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes({valueExpr}, (global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<{col.CSharpType.TrimEnd('?')}>){col.JsonContextFqn}.Default.GetTypeInfo(typeof({col.CSharpType.TrimEnd('?')}))!)";
@@ -690,7 +743,8 @@ public sealed class SqliteGenerator : IIncrementalGenerator
     {
         if (prop.IsFlatten)
         {
-            var subArgs = string.Join(", ", prop.FlattenedMembers.Select(sub =>
+            var flattenedMembers = prop.FlattenedMembers.AsImmutableArray();
+            var subArgs = string.Join(", ", flattenedMembers.Select(sub =>
             {
                 var idx = colIndexMap[sub.Column.ColumnName];
                 return GenerateSingleColumnRead(sub.Column, idx);
@@ -698,7 +752,7 @@ public sealed class SqliteGenerator : IIncrementalGenerator
 
             if (prop.IsNullable)
             {
-                var firstIdx = colIndexMap[prop.FlattenedMembers[0].Column.ColumnName];
+                var firstIdx = colIndexMap[flattenedMembers[0].Column.ColumnName];
                 return $"(stmt.IsNull({firstIdx}) ? default({prop.CSharpType}) : new {prop.UnwrappedCSharpType}({subArgs}))";
             }
 
@@ -732,9 +786,18 @@ public sealed class SqliteGenerator : IIncrementalGenerator
             _ => $"stmt.GetString({index})!"
         };
 
-        var finalExpr = col.Converter is not null
-            ? $"default({col.Converter.ConverterFqn}).FromProvider({rawExpr})"
-            : rawExpr;
+        string finalExpr;
+        if (col.Converter is not null)
+        {
+            var instanceExpr = col.Converter.IsValueType
+                ? $"default({col.Converter.ConverterFqn})"
+                : $"new {col.Converter.ConverterFqn}()";
+            finalExpr = $"{instanceExpr}.FromProvider({rawExpr})";
+        }
+        else
+        {
+            finalExpr = rawExpr;
+        }
 
         return col.IsNullable ? $"(stmt.IsNull({index}) ? default : {finalExpr})" : finalExpr;
     }
@@ -773,12 +836,37 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         string converterFqn,
         string modelFqn,
         string providerBaseType,
-        string providerFqn)
+        string providerFqn,
+        bool isValueType) : IEquatable<ConverterSpec>
     {
-        public string ConverterFqn = converterFqn;
-        public string ModelFqn = modelFqn;
-        public string ProviderBaseType = providerBaseType;
-        public string ProviderFqn = providerFqn;
+        public string ConverterFqn { get; } = converterFqn;
+        public string ModelFqn { get; } = modelFqn;
+        public string ProviderBaseType { get; } = providerBaseType;
+        public string ProviderFqn { get; } = providerFqn;
+        public bool IsValueType { get; } = isValueType;
+
+        public bool Equals(ConverterSpec? other) =>
+            other is not null &&
+            ConverterFqn == other.ConverterFqn &&
+            ModelFqn == other.ModelFqn &&
+            ProviderBaseType == other.ProviderBaseType &&
+            ProviderFqn == other.ProviderFqn &&
+            IsValueType == other.IsValueType;
+
+        public override bool Equals(object? obj) => obj is ConverterSpec other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = ConverterFqn.GetHashCode();
+                hash = (hash * 397) ^ ModelFqn.GetHashCode();
+                hash = (hash * 397) ^ ProviderBaseType.GetHashCode();
+                hash = (hash * 397) ^ ProviderFqn.GetHashCode();
+                hash = (hash * 397) ^ IsValueType.GetHashCode();
+                return hash;
+            }
+        }
     }
 
     private sealed class TableModel(
@@ -786,17 +874,44 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         string typeName,
         string fullTypeName,
         string tableName,
-        ImmutableArray<PropertyModel> properties,
-        ImmutableArray<ColumnModel> columns,
-        ImmutableArray<IndexModel> indices)
+        EquatableArray<PropertyModel> properties,
+        EquatableArray<ColumnModel> columns,
+        EquatableArray<IndexModel> indices) : IEquatable<TableModel>
     {
-        public string? Namespace = @namespace;
-        public string TypeName = typeName;
-        public string FullTypeName = fullTypeName;
-        public string TableName = tableName;
-        public ImmutableArray<PropertyModel> Properties = properties;
-        public ImmutableArray<ColumnModel> Columns = columns;
-        public ImmutableArray<IndexModel> Indices = indices;
+        public string? Namespace { get; } = @namespace;
+        public string TypeName { get; } = typeName;
+        public string FullTypeName { get; } = fullTypeName;
+        public string TableName { get; } = tableName;
+        public EquatableArray<PropertyModel> Properties { get; } = properties;
+        public EquatableArray<ColumnModel> Columns { get; } = columns;
+        public EquatableArray<IndexModel> Indices { get; } = indices;
+
+        public bool Equals(TableModel? other) =>
+            other is not null &&
+            Namespace == other.Namespace &&
+            TypeName == other.TypeName &&
+            FullTypeName == other.FullTypeName &&
+            TableName == other.TableName &&
+            Properties.Equals(other.Properties) &&
+            Columns.Equals(other.Columns) &&
+            Indices.Equals(other.Indices);
+
+        public override bool Equals(object? obj) => obj is TableModel other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = Namespace?.GetHashCode() ?? 0;
+                hash = (hash * 397) ^ TypeName.GetHashCode();
+                hash = (hash * 397) ^ FullTypeName.GetHashCode();
+                hash = (hash * 397) ^ TableName.GetHashCode();
+                hash = (hash * 397) ^ Properties.GetHashCode();
+                hash = (hash * 397) ^ Columns.GetHashCode();
+                hash = (hash * 397) ^ Indices.GetHashCode();
+                return hash;
+            }
+        }
     }
 
     private sealed class PropertyModel(
@@ -807,30 +922,82 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         bool isPrimaryKey,
         bool autoIncrement,
         bool isFlatten,
-        ImmutableArray<FlattenedMemberModel> flattenedMembers,
+        EquatableArray<FlattenedMemberModel> flattenedMembers,
         ColumnModel? singleColumn,
-        ImmutableArray<IndexModel> indices,
+        EquatableArray<IndexModel> indices,
         bool isOrderBy,
-        bool orderByDescending)
+        bool orderByDescending) : IEquatable<PropertyModel>
     {
-        public string PropertyName = propertyName;
-        public string CSharpType = csharpType;
-        public string UnwrappedCSharpType = unwrappedCSharpType;
-        public bool IsNullable = isNullable;
-        public bool IsPrimaryKey = isPrimaryKey;
-        public bool AutoIncrement = autoIncrement;
-        public bool IsFlatten = isFlatten;
-        public ImmutableArray<FlattenedMemberModel> FlattenedMembers = flattenedMembers;
-        public ColumnModel? SingleColumn = singleColumn;
-        public ImmutableArray<IndexModel> Indices = indices;
-        public bool IsOrderBy = isOrderBy;
-        public bool OrderByDescending = orderByDescending;
+        public string PropertyName { get; } = propertyName;
+        public string CSharpType { get; } = csharpType;
+        public string UnwrappedCSharpType { get; } = unwrappedCSharpType;
+        public bool IsNullable { get; } = isNullable;
+        public bool IsPrimaryKey { get; } = isPrimaryKey;
+        public bool AutoIncrement { get; } = autoIncrement;
+        public bool IsFlatten { get; } = isFlatten;
+        public EquatableArray<FlattenedMemberModel> FlattenedMembers { get; } = flattenedMembers;
+        public ColumnModel? SingleColumn { get; } = singleColumn;
+        public EquatableArray<IndexModel> Indices { get; } = indices;
+        public bool IsOrderBy { get; } = isOrderBy;
+        public bool OrderByDescending { get; } = orderByDescending;
+
+        public bool Equals(PropertyModel? other) =>
+            other is not null &&
+            PropertyName == other.PropertyName &&
+            CSharpType == other.CSharpType &&
+            UnwrappedCSharpType == other.UnwrappedCSharpType &&
+            IsNullable == other.IsNullable &&
+            IsPrimaryKey == other.IsPrimaryKey &&
+            AutoIncrement == other.AutoIncrement &&
+            IsFlatten == other.IsFlatten &&
+            FlattenedMembers.Equals(other.FlattenedMembers) &&
+            Equals(SingleColumn, other.SingleColumn) &&
+            Indices.Equals(other.Indices) &&
+            IsOrderBy == other.IsOrderBy &&
+            OrderByDescending == other.OrderByDescending;
+
+        public override bool Equals(object? obj) => obj is PropertyModel other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = PropertyName.GetHashCode();
+                hash = (hash * 397) ^ CSharpType.GetHashCode();
+                hash = (hash * 397) ^ UnwrappedCSharpType.GetHashCode();
+                hash = (hash * 397) ^ IsNullable.GetHashCode();
+                hash = (hash * 397) ^ IsPrimaryKey.GetHashCode();
+                hash = (hash * 397) ^ AutoIncrement.GetHashCode();
+                hash = (hash * 397) ^ IsFlatten.GetHashCode();
+                hash = (hash * 397) ^ FlattenedMembers.GetHashCode();
+                hash = (hash * 397) ^ (SingleColumn?.GetHashCode() ?? 0);
+                hash = (hash * 397) ^ Indices.GetHashCode();
+                hash = (hash * 397) ^ IsOrderBy.GetHashCode();
+                hash = (hash * 397) ^ OrderByDescending.GetHashCode();
+                return hash;
+            }
+        }
     }
 
-    private sealed class FlattenedMemberModel(string memberName, ColumnModel column)
+    private sealed class FlattenedMemberModel(string memberName, ColumnModel column) : IEquatable<FlattenedMemberModel>
     {
-        public string MemberName = memberName;
-        public ColumnModel Column = column;
+        public string MemberName { get; } = memberName;
+        public ColumnModel Column { get; } = column;
+
+        public bool Equals(FlattenedMemberModel? other) =>
+            other is not null &&
+            MemberName == other.MemberName &&
+            Column.Equals(other.Column);
+
+        public override bool Equals(object? obj) => obj is FlattenedMemberModel other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                return (MemberName.GetHashCode() * 397) ^ Column.GetHashCode();
+            }
+        }
     }
 
     private sealed class ColumnModel(
@@ -844,25 +1011,105 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         bool isUnique,
         ConverterSpec? converter,
         string? jsonContextFqn,
-        string? nullGuardExpr)
+        string? nullGuardExpr) : IEquatable<ColumnModel>
     {
-        public string PropertyName = propertyName;
-        public string ColumnName = columnName;
-        public string CSharpType = csharpType;
-        public string BaseType = baseType;
-        public bool IsNullable = isNullable;
-        public bool IsPrimaryKey = isPrimaryKey;
-        public bool AutoIncrement = autoIncrement;
-        public bool IsUnique = isUnique;
-        public ConverterSpec? Converter = converter;
-        public string? JsonContextFqn = jsonContextFqn;
-        public string? NullGuardExpr = nullGuardExpr;
+        public string PropertyName { get; } = propertyName;
+        public string ColumnName { get; } = columnName;
+        public string CSharpType { get; } = csharpType;
+        public string BaseType { get; } = baseType;
+        public bool IsNullable { get; } = isNullable;
+        public bool IsPrimaryKey { get; } = isPrimaryKey;
+        public bool AutoIncrement { get; } = autoIncrement;
+        public bool IsUnique { get; } = isUnique;
+        public ConverterSpec? Converter { get; } = converter;
+        public string? JsonContextFqn { get; } = jsonContextFqn;
+        public string? NullGuardExpr { get; } = nullGuardExpr;
+
+        public bool Equals(ColumnModel? other) =>
+            other is not null &&
+            PropertyName == other.PropertyName &&
+            ColumnName == other.ColumnName &&
+            CSharpType == other.CSharpType &&
+            BaseType == other.BaseType &&
+            IsNullable == other.IsNullable &&
+            IsPrimaryKey == other.IsPrimaryKey &&
+            AutoIncrement == other.AutoIncrement &&
+            IsUnique == other.IsUnique &&
+            Equals(Converter, other.Converter) &&
+            JsonContextFqn == other.JsonContextFqn &&
+            NullGuardExpr == other.NullGuardExpr;
+
+        public override bool Equals(object? obj) => obj is ColumnModel other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = PropertyName.GetHashCode();
+                hash = (hash * 397) ^ ColumnName.GetHashCode();
+                hash = (hash * 397) ^ CSharpType.GetHashCode();
+                hash = (hash * 397) ^ BaseType.GetHashCode();
+                hash = (hash * 397) ^ IsNullable.GetHashCode();
+                hash = (hash * 397) ^ IsPrimaryKey.GetHashCode();
+                hash = (hash * 397) ^ AutoIncrement.GetHashCode();
+                hash = (hash * 397) ^ IsUnique.GetHashCode();
+                hash = (hash * 397) ^ (Converter?.GetHashCode() ?? 0);
+                hash = (hash * 397) ^ (JsonContextFqn?.GetHashCode() ?? 0);
+                hash = (hash * 397) ^ (NullGuardExpr?.GetHashCode() ?? 0);
+                return hash;
+            }
+        }
     }
 
-    private sealed class IndexModel(string indexName, string columnName, bool isUnique)
+    private sealed class IndexModel(string indexName, string columnName, bool isUnique) : IEquatable<IndexModel>
     {
-        public string IndexName = indexName;
-        public string ColumnName = columnName;
-        public bool IsUnique = isUnique;
+        public string IndexName { get; } = indexName;
+        public string ColumnName { get; } = columnName;
+        public bool IsUnique { get; } = isUnique;
+
+        public bool Equals(IndexModel? other) =>
+            other is not null &&
+            IndexName == other.IndexName &&
+            ColumnName == other.ColumnName &&
+            IsUnique == other.IsUnique;
+
+        public override bool Equals(object? obj) => obj is IndexModel other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = IndexName.GetHashCode();
+                hash = (hash * 397) ^ ColumnName.GetHashCode();
+                hash = (hash * 397) ^ IsUnique.GetHashCode();
+                return hash;
+            }
+        }
+    }
+
+    private readonly struct EquatableArray<T>(ImmutableArray<T> array) : IEquatable<EquatableArray<T>>
+        where T : IEquatable<T>
+    {
+        public static readonly EquatableArray<T> Empty = new(ImmutableArray<T>.Empty);
+        private readonly ImmutableArray<T> _array = array;
+
+        public ImmutableArray<T> AsImmutableArray() => _array.IsDefault ? ImmutableArray<T>.Empty : _array;
+
+        public bool Equals(EquatableArray<T> other) =>
+            AsImmutableArray().SequenceEqual(other.AsImmutableArray());
+
+        public override bool Equals(object? obj) =>
+            obj is EquatableArray<T> other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = 17;
+                foreach (var item in AsImmutableArray())
+                    hash = hash * 31 + (item?.GetHashCode() ?? 0);
+                return hash;
+            }
+        }
     }
 }
