@@ -11,7 +11,8 @@ Bundles a statically compiled SQLite (`libsqlite3.a` v3.54.1), MSBuild targets f
 
 - **Zero Reflection & Full Trimming Safe:** Built with `[LibraryImport]` and `IIncrementalGenerator`, compatible with `<PublishTrimmed>true</PublishTrimmed>` and `<TrimMode>full</TrimMode>`.
 - **Self-Contained WASI Native Library:** Ships `runtimes/wasi-wasm/native/libsqlite3.a` and MSBuild `buildTransitive` targets that automatically wire `DirectPInvoke` and `NativeLibrary` into `ilc` and `wasm-ld`.
-- **Rich Source-Generated Repositories:** Supports `[DataEntity]`, `[PrimaryKey]`, `[Column]`, `[Index]`, `[OrderBy]`, `[ValueConverter]`, `[Flatten]`, `[JsonColumn]`, and `[Ignore]` to generate `FindBy<Prop>`, `ListBy<Prop>`, `DeleteBy<Prop>`, `TopBy<Prop>(limit)`, and `Migrate(...)`.
+- **Rich Source-Generated Repositories:** Supports `[DataEntity]`, `[PrimaryKey]`, `[Column]`, `[Index]`, `[OrderBy]`, `[ValueConverter]`, `[DefaultValueConverter]`, `[Flatten]`, `[JsonColumn]`, and `[Ignore]` to generate `FindBy<Prop>`, `ListBy<Prop>`, `DeleteBy<Prop>`, `TopBy<Prop>(limit)`, and `Migrate(...)`.
+- **Automatic Default Type Converters:** Automatically discovers `[DefaultValueConverter]` implementations across referenced assemblies and prioritizes overrides cleanly (`[DefaultValueConverter]` → `[assembly: ValueConverter]` → entity `[ValueConverter]` → property `[ValueConverter]`).
 - **Idempotent Schema Migrations:** Tracks per-table versions in `_glesity_schema_migrations` and safely adds missing columns and indexes via `SqliteMigrationStep`.
 - **Unified Exception Hierarchy:** Maps SQLite result codes to `WasmDataConstraintException`, `WasmDataConnectionException`, and `SqliteException : WasmDataException`.
 - **WASI VFS & In-Memory Support:** Works with both `:memory:` databases and persistent files inside WASI preopened directories (e.g., `/data/app.db`).
@@ -24,7 +25,7 @@ Add the NuGet package to your `wasi-wasm` project:
 dotnet add package Glesity.Wasm.Sqlite --prerelease
 ~~~
 
-> **Note:** Prebuilt `libsqlite3.a` for `wasi-wasm` is bundled inside the package - consumers do **not** need to install Bytecode Alliance `wasi-sdk` manually. Your target project only needs .NET NativeAOT-LLVM (`wasi-wasm`) configured.
+> **Note:** Prebuilt `libsqlite3.a` for `wasi-wasm` is bundled inside the package — consumers do **not** need to install Bytecode Alliance `wasi-sdk` manually. Your target project only needs .NET NativeAOT-LLVM (`wasi-wasm`) configured.
 
 Your WASI project should target `net11.0` with `wasi-wasm` and `BytecodeAlliance.Componentize.DotNet.Wasm.SDK`:
 
@@ -37,6 +38,7 @@ Your WASI project should target `net11.0` with `wasi-wasm` and `BytecodeAlliance
     <RuntimeIdentifier>wasi-wasm</RuntimeIdentifier>
 
     <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
 
     <SelfContained>true</SelfContained>
     <UseAppHost>false</UseAppHost>
@@ -83,45 +85,57 @@ Annotate your `record` or `class` with attributes from `Glesity.Wasm.Data.Abstra
 using System.Text.Json.Serialization;
 using Glesity.Wasm.Data.Abstractions;
 
-[assembly: ValueConverter(typeof(MyWasiApp.PlayerIdConverter))]
-
 namespace MyWasiApp;
 
 public sealed record Player(Guid Uuid, string Name);
+public readonly record struct WorldId(string Value);
 public readonly record struct BlockPos(int X, int Y, int Z);
 
+// Automatically discovered for any WorldId property across the compilation
+[DefaultValueConverter]
+public sealed class WorldIdConverter : IValueConverter<WorldId, string>
+{
+    public string ToProvider(WorldId value) => value.Value;
+    public WorldId FromProvider(string value) => new(value);
+}
+
+// Explicit struct converter (zero-allocation via default(T))
 public readonly struct PlayerIdConverter : IValueConverter<Player, Guid>
 {
     public Guid ToProvider(Player value) => value.Uuid;
     public Player FromProvider(Guid value) => new(value, "Unknown");
 }
 
+// For net10.0 (or matching SDK/ILCompiler.LLVM versions):
 [JsonSerializable(typeof(List<string>))]
 public partial class AppJsonContext : JsonSerializerContext;
 
 [DataEntity("player_homes")]
+[ValueConverter(typeof(PlayerIdConverter))]
 public record PlayerHome(
-    [PrimaryKey(AutoIncrement = true)] long Id,
-    [Index] Player Owner,
-    [Column("home_name"), Index(IsUnique = true)] string Name,
-    [Flatten] BlockPos Pos,
-    [Flatten(Prefix = "bed")] BlockPos? BedPos,
-    [JsonColumn(typeof(AppJsonContext))] List<string> Tags,
-    [OrderBy(Descending = true)] long Rating,
-    [Ignore] string? SessionToken = null
+    [property: PrimaryKey(AutoIncrement = true)] long Id,
+    [property: Index] Player Owner,
+    [property: Index] WorldId World,
+    [property: Column("home_name"), Index(IsUnique = true)] string Name,
+    [property: Flatten] BlockPos Pos,
+    [property: Flatten(Prefix = "bed")] BlockPos? BedPos,
+    [property: JsonColumn(typeof(AppJsonContext))] List<string> Tags,
+    [property: OrderBy(Descending = true)] long Rating,
+    [property: Ignore] string? SessionToken = null
 );
 ~~~
 
 Supported attributes (from `Glesity.Wasm.Data.Abstractions`):
-- `[DataEntity("table_name")]` - marks a type for table & `ISqlRepository<TEntity, TKey>` code generation.
-- `[PrimaryKey(AutoIncrement = false)]` - marks the primary key column and generates `Find`, `Exists`, `Delete`, `FindBy<Property>`, and `DeleteBy<Property>`.
-- `[Column("custom_name", IsUnique = false)]` - overrides the default `snake_case` column name and adds a `UNIQUE` constraint if requested.
-- `[Index("idx_name", IsUnique = false)]` - creates a SQL index and generates `ListBy<Property>`, `DeleteBy<Property>`, and `FindBy<Property>` (when `IsUnique = true`).
-- `[OrderBy(Descending = true)]` - generates a `TopBy<Property>(int limit)` leaderboard query method.
-- `[ValueConverter(typeof(TConverter))]` - converts custom domain types (applied at assembly, class, or property scope) using zero-allocation `IValueConverter<TModel, TProvider>` structs.
-- `[Flatten(Prefix = "prefix")]` - expands `struct` or `struct?` fields/properties into individual columns (`pos_x`, `pos_y`, `pos_z`).
-- `[JsonColumn(typeof(TJsonSerializerContext))]` - serializes complex objects/collections to `BLOB` using an AOT `JsonSerializerContext`.
-- `[Ignore]` - excludes a property from database mapping.
+- `[DataEntity("table_name")]` — marks a type for table & `ISqlRepository<TEntity, TKey>` code generation.
+- `[PrimaryKey(AutoIncrement = false)]` — marks the primary key column and generates `Find`, `Exists`, `Delete`, `FindBy<Property>`, and `DeleteBy<Property>`.
+- `[Column("custom_name", IsUnique = false)]` — overrides the default `snake_case` column name and adds a `UNIQUE` constraint if requested.
+- `[Index("idx_name", IsUnique = false)]` — creates a SQL index and generates `ListBy<Property>`, `DeleteBy<Property>`, and `FindBy<Property>` (when `IsUnique = true`).
+- `[OrderBy(Descending = true)]` — generates a `TopBy<Property>(int limit)` leaderboard query method (`DESC` or `ASC`).
+- `[DefaultValueConverter]` — placed on an `IValueConverter<TModel, TProvider>` `class` or `struct` to register it globally as the default converter for `TModel`.
+- `[ValueConverter(typeof(TConverter))]` — explicitly assigns or overrides a converter at assembly, entity, or property scope (supports both `struct` and `class` converters).
+- `[Flatten(Prefix = "prefix")]` — expands `struct` or `struct?` fields/properties into individual columns (`pos_x`, `pos_y`, `pos_z`).
+- `[JsonColumn(typeof(TJsonSerializerContext))]` — serializes complex objects/collections to `BLOB` using an AOT `JsonSerializerContext`.
+- `[Ignore]` — excludes a property from database mapping.
 
 ### 2. Migrate, Query & Persist Data
 
@@ -145,7 +159,8 @@ homes.Migrate(targetVersion: 2, step =>
 });
 
 var steve = new Player(Guid.NewGuid(), "Steve");
-homes.Insert(new PlayerHome(0, steve, "main", new BlockPos(10, 64, -20), null, ["base"], 500));
+var overworld = new WorldId("minecraft:overworld");
+homes.Insert(new PlayerHome(0, steve, overworld, "main", new BlockPos(10, 64, -20), null, ["base"], 500));
 
 // Typed index and leaderboard queries
 PlayerHome? mainHome = homes.FindByName("main");
@@ -197,7 +212,7 @@ catch (SqliteException ex)
 | `Guid` | `TEXT` | Formatted as `"D"` (`xxxxxxxx-xxxx-...`) |
 | `DateTimeOffset` | `INTEGER` | Stored as Unix time milliseconds |
 | `byte[]` | `BLOB` | |
-| `[ValueConverter]` types | Provider type | Mapped via `IValueConverter<TModel, TProvider>` |
+| `[DefaultValueConverter]` / `[ValueConverter]` | Provider type | Mapped via `IValueConverter<TModel, TProvider>` (`struct` or `class`) |
 | `[Flatten]` structs | Expanded columns | Each struct field/property becomes `<prefix>_<member>` |
 | `[JsonColumn]` types | `BLOB` | UTF-8 JSON via AOT `JsonSerializerContext` |
 | `Nullable<T>` / `T?` | Nullable column | Mapped to SQL `NULL` |

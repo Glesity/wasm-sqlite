@@ -301,6 +301,48 @@ public sealed class SqliteGeneratorTests
                 Assert.True(output.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged)));
     }
 
+    [Fact]
+    public void Generator_Emits_Pagination_And_Batch_DeleteRange_Methods()
+    {
+        const string source = """
+            using System;
+            using Glesity.Wasm.Data.Abstractions;
+
+            namespace BatchAndPagingTest;
+
+            [DataEntity("player_sessions")]
+            public record PlayerSession(
+                [property: PrimaryKey] Guid SessionId,
+                string ServerName,
+                long ConnectedAt
+            );
+
+            [DataEntity("event_stream")]
+            public record EventStreamEntry(
+                string EventType,
+                string Payload
+            );
+            """;
+
+        var (diagnostics, generatedTrees) = RunGenerator(source);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(2, generatedTrees.Length);
+
+        var sessionCode = generatedTrees.Single(t => t.Contains("PlayerSessionTable"));
+        Assert.Contains("ISqlRepository<global::BatchAndPagingTest.PlayerSession, global::System.Guid>", sessionCode);
+        Assert.Contains("public global::System.Collections.Generic.List<global::BatchAndPagingTest.PlayerSession> Page(int offset, int limit)", sessionCode);
+        Assert.Contains("SELECT session_id, server_name, connected_at FROM player_sessions LIMIT ?1 OFFSET ?2;", sessionCode);
+        Assert.Contains("DeleteRange(global::System.Collections.Generic.IEnumerable<global::System.Guid> keys)", sessionCode);
+        Assert.Contains("DELETE FROM player_sessions WHERE session_id = ?1;", sessionCode);
+
+        var eventCode = generatedTrees.Single(t => t.Contains("EventStreamEntryTable"));
+        Assert.DoesNotContain("ISqlRepository<", eventCode);
+        Assert.Contains("public void EnsureCreated()", eventCode);
+        Assert.Contains("public global::System.Collections.Generic.List<global::BatchAndPagingTest.EventStreamEntry> All()", eventCode);
+        Assert.Contains("public long Count()", eventCode);
+    }
+
     private static CSharpCompilation CreateCompilation(IEnumerable<SyntaxTree> syntaxTrees)
     {
         var references = AppDomain.CurrentDomain.GetAssemblies()

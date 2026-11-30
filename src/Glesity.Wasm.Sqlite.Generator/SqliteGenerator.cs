@@ -568,6 +568,24 @@ public sealed class SqliteGenerator : IIncrementalGenerator
 
             sb.AppendLine($"    public bool DeleteBy{pkProp.PropertyName}({pkProp.CSharpType} key) => Delete(key);");
             sb.AppendLine();
+            
+            sb.AppendLine($"    public int DeleteRange(global::System.Collections.Generic.IEnumerable<{pkProp.CSharpType}> keys)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        var deleted = 0;");
+            sb.AppendLine("        var database = _db;");
+            sb.AppendLine("        database.InTransaction(() =>");
+            sb.AppendLine("        {");
+            sb.AppendLine($"            using var stmt = database.Prepare(\"DELETE FROM {model.TableName} WHERE {pkCol.ColumnName} = ?1;\");");
+            sb.AppendLine("            foreach (var key in keys)");
+            sb.AppendLine("            {");
+            sb.AppendLine($"                stmt.Bind(1, {pkBindExpr}).ExecuteNonQuery();");
+            sb.AppendLine("                deleted += database.Changes();");
+            sb.AppendLine("                stmt.Reset(clearBindings: true);");
+            sb.AppendLine("            }");
+            sb.AppendLine("        });");
+            sb.AppendLine("        return deleted;");
+            sb.AppendLine("    }");
+            sb.AppendLine();
         }
 
         // Index queries: FindBy<Prop> / ListBy<Prop> / DeleteBy<Prop>
@@ -637,6 +655,19 @@ public sealed class SqliteGenerator : IIncrementalGenerator
         sb.AppendLine("    {");
         sb.AppendLine($"        var list = new global::System.Collections.Generic.List<{model.FullTypeName}>();");
         sb.AppendLine($"        using var stmt = _db.Prepare(\"SELECT {allColNames} FROM {model.TableName};\");");
+        sb.AppendLine("        while (stmt.Step())");
+        sb.AppendLine("            list.Add(ReadRow(stmt));");
+        sb.AppendLine("        return list;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        // Page(int offset, int limit)
+        sb.AppendLine($"    public global::System.Collections.Generic.List<{model.FullTypeName}> Page(int offset, int limit)");
+        sb.AppendLine("    {");
+        sb.AppendLine($"        var list = new global::System.Collections.Generic.List<{model.FullTypeName}>();");
+        sb.AppendLine($"        using var stmt = _db.Prepare(\"SELECT {allColNames} FROM {model.TableName} LIMIT ?1 OFFSET ?2;\");");
+        sb.AppendLine("        stmt.Bind(1, limit);");
+        sb.AppendLine("        stmt.Bind(2, offset);");
         sb.AppendLine("        while (stmt.Step())");
         sb.AppendLine("            list.Add(ReadRow(stmt));");
         sb.AppendLine("        return list;");

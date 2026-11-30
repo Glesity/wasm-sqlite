@@ -1,9 +1,5 @@
-﻿using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
+﻿using System.Text.Json.Serialization;
 using Glesity.Wasm.Data.Abstractions;
-using Glesity.Wasm.Sqlite;
 
 namespace Glesity.Wasm.Sqlite.WasiTests;
 
@@ -261,41 +257,8 @@ public sealed class WorldIdConverter : IValueConverter<WorldId, string>
 
 public readonly record struct BlockPos(int X, int Y, int Z);
 
-public sealed class WasiTestJsonContext : JsonSerializerContext
-{
-    public static WasiTestJsonContext Default { get; } = new();
-
-    private JsonTypeInfo<string>? _stringInfo;
-    private JsonTypeInfo<List<string>>? _stringList;
-
-    public WasiTestJsonContext() : base(new JsonSerializerOptions()) { }
-
-    protected override JsonSerializerOptions? GeneratedSerializerOptions => Options;
-
-    public override JsonTypeInfo? GetTypeInfo(Type type)
-    {
-        if (type == typeof(string))
-        {
-            return _stringInfo ??= JsonMetadataServices.CreateValueInfo<string>(
-                Options,
-                JsonMetadataServices.StringConverter);
-        }
-
-        if (type == typeof(List<string>))
-        {
-            var stringInfo = (JsonTypeInfo<string>)GetTypeInfo(typeof(string))!;
-            return _stringList ??= JsonMetadataServices.CreateListInfo<List<string>, string>(
-                Options,
-                new JsonCollectionInfoValues<List<string>>
-                {
-                    ObjectCreator = static () => [],
-                    ElementInfo = stringInfo
-                });
-        }
-
-        return null;
-    }
-}
+[JsonSerializable(typeof(List<string>))]
+public partial class WasiTestJsonContext : JsonSerializerContext;
 
 [DataEntity("wasi_users")]
 public sealed record UserEntity(
