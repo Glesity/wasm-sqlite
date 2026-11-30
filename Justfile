@@ -17,7 +17,7 @@ build:
 test-wasi: build
     mkdir -p artifacts/wasi-test-data
     dotnet build tests/Glesity.Wasm.Sqlite.WasiTests/Glesity.Wasm.Sqlite.WasiTests.csproj -c {{configuration}}
-    wasmtime run --dir artifacts/wasi-test-data::/data tests/Glesity.Wasm.Sqlite.WasiTests/bin/{{configuration}}/net11.0/wasi-wasm/publish/Glesity.Wasm.Sqlite.WasiTests.wasm
+    wasmtime run --dir artifacts/wasi-test-data::/data tests/Glesity.Wasm.Sqlite.WasiTests/bin/{{configuration}}/net10.0/wasi-wasm/publish/Glesity.Wasm.Sqlite.WasiTests.wasm
 
 test: test-wasi
     dotnet test tests/Glesity.Wasm.Sqlite.Generator.Tests/Glesity.Wasm.Sqlite.Generator.Tests.csproj -c {{configuration}}
